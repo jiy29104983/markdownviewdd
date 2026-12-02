@@ -33,7 +33,9 @@ HEADERS += \
     src/markdown_preview_dock.h \
     src/ndd_plugin_api.h \
     src/preview_controller.h \
-    src/preview_status.h
+    src/preview_status.h \
+    src/preview_ui.h \
+    src/reading_settings.h
 
 RESOURCES += resources/markdownview.qrc
 

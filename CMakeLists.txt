@@ -37,6 +37,8 @@ add_library(markdownview_objects OBJECT
     src/preview_controller.cpp
     src/preview_controller.h
     src/preview_status.h
+    src/preview_ui.h
+    src/reading_settings.h
     src/ndd_plugin_api.h
     resources/markdownview.qrc)
 

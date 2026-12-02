@@ -18,15 +18,20 @@
 #include <QPointer>
 #include <QPalette>
 #include <QScrollBar>
+#include <QSettings>
 #include <QTextBrowser>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextEdit>
 #include <QTextFragment>
+#include <QTextFrame>
+#include <QTextImageFormat>
 #include <QTemporaryDir>
 #include <QVBoxLayout>
 #include <QWidget>
 #include <QtTest>
+
+#include <memory>
 
 namespace {
 QWidget *createNativePreview()
@@ -46,6 +51,7 @@ class MarkdownPreviewDockLifecycleTest final : public QObject
     Q_OBJECT
 
 private slots:
+    void init();
     void redesignedChromeRetainsState();
     void currentPreviewDestructionRestoresFallback();
     void hiddenPreviewDestructionKeepsCurrentPreview();
@@ -65,7 +71,21 @@ private slots:
     void documentStyleSafelyMergesAdjacentFragments();
     void documentStyleRefreshesForThemeWithoutChangingPosition();
     void userScrollCancelsOldReadingPosition();
+    void oversizedLocalImageScalesToViewportAndExportsOriginal();
+    void linkHoverShowsTargetAndUpdatesCursor();
+    void zoomControlsAndKeyboardShortcuts();
+    void readingPreferencesAndTypographyOptions();
+
+private:
+    std::unique_ptr<QTemporaryDir> m_settingsDir;
 };
+
+void MarkdownPreviewDockLifecycleTest::init()
+{
+    m_settingsDir.reset(new QTemporaryDir);
+    QVERIFY(m_settingsDir->isValid());
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settingsDir->path());
+}
 
 void MarkdownPreviewDockLifecycleTest::redesignedChromeRetainsState()
 {
@@ -134,7 +154,9 @@ void MarkdownPreviewDockLifecycleTest::redesignedChromeRetainsState()
     QCoreApplication::processEvents();
     QVERIFY(dock->findChild<HeadingOutline *>()->isHidden());
     for (auto *button : dock->findChildren<QToolButton *>()) {
-        if (button->isVisible()) QVERIFY(button->width() >= 24);
+        if (button->isVisible() && !qobject_cast<QLineEdit *>(button->parentWidget())) {
+            QVERIFY2(button->width() >= 24, qPrintable(button->objectName()));
+        }
     }
     QVERIFY(capture(QStringLiteral("ui-narrow")));
     dock->resize(650, 550);
@@ -672,6 +694,148 @@ void MarkdownPreviewDockLifecycleTest::userScrollCancelsOldReadingPosition()
     QTest::qWait(150);
     QVERIFY2(dock.scrollRatio() > 0.5,
              "A layout change must not restore the obsolete 30% position after user scrolling");
+}
+
+void MarkdownPreviewDockLifecycleTest::oversizedLocalImageScalesToViewportAndExportsOriginal()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QDir root(directory.path());
+    const QString mdPath = root.filePath(QStringLiteral("doc.md"));
+    const QString imgPath = root.filePath(QStringLiteral("wide.png"));
+    QImage big(1600, 800, QImage::Format_ARGB32);
+    big.fill(Qt::blue);
+    QVERIFY(big.save(imgPath, "PNG"));
+
+    QMainWindow owner;
+    owner.resize(900, 600);
+    auto *dock = new MarkdownPreviewDock(&owner);
+    owner.addDockWidget(Qt::RightDockWidgetArea, dock);
+    dock->findChild<QAction *>(QStringLiteral("NddMarkdownOutlineVisible"))->setChecked(false);
+    owner.resizeDocks({dock}, {420}, Qt::Horizontal);
+    owner.show();
+
+    QWidget editor;
+    auto *preview = createNativePreview();
+    auto *textEdit = preview->findChild<QTextEdit *>();
+    textEdit->setMarkdown(QStringLiteral("![wide](wide.png)"));
+    QVERIFY(dock->adoptNativePreview(preview, textEdit, mdPath, &editor, 1));
+    QCoreApplication::processEvents();
+
+    QTextBlock block = textEdit->document()->begin();
+    QVERIFY(block.isValid());
+    QTextImageFormat fmt;
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+        if (it.fragment().charFormat().isImageFormat()) {
+            fmt = it.fragment().charFormat().toImageFormat();
+            break;
+        }
+    }
+    QVERIFY(fmt.isValid());
+    QVERIFY(fmt.width() > 0 && fmt.width() <= textEdit->viewport()->width());
+    QVERIFY(qAbs(fmt.width() / fmt.height() - 2.0) < 0.05);
+
+    const QByteArray html = dock->htmlSnapshotFor(&editor, 1);
+    QVERIFY(html.contains("data:image/png;base64,"));
+    QVERIFY(!html.contains(QByteArray("width=\"") + QByteArray::number(qRound(fmt.width()))));
+}
+
+void MarkdownPreviewDockLifecycleTest::linkHoverShowsTargetAndUpdatesCursor()
+{
+    MarkdownPreviewDock dock;
+    QWidget *preview = createNativePreview();
+    QWidget editor;
+    QTextEdit *textEdit = preview->findChild<QTextEdit *>(QStringLiteral("textEdit"));
+    QVERIFY(textEdit);
+    textEdit->setHtml(QStringLiteral("<p><a href=\"https://example.com/hover\">HoverLink</a> plain</p>"));
+    QVERIFY(dock.adoptNativePreview(
+        preview, textEdit, QDir::temp().filePath(QStringLiteral("current.md")), &editor, 1));
+    dock.setRefreshStatus(QStringLiteral("已更新"), QString());
+    dock.resize(600, 300);
+    dock.show();
+    QTest::qWait(1);
+
+    QTextCursor link = textEdit->document()->find(QStringLiteral("HoverLink"));
+    QVERIFY(!link.isNull());
+    link.setPosition(link.selectionStart() + 2);
+    const QPoint linkPos = textEdit->cursorRect(link).center();
+    QTRY_COMPARE(textEdit->anchorAt(linkPos), QStringLiteral("https://example.com/hover"));
+
+    QMouseEvent over(QEvent::MouseMove, linkPos, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(textEdit->viewport(), &over);
+    QCOMPARE(textEdit->viewport()->cursor().shape(), Qt::PointingHandCursor);
+    auto *statusLabel = dock.findChild<QLabel *>(QStringLiteral("NddMarkdownPreviewStatusLabel"));
+    QVERIFY(statusLabel->text().contains(QStringLiteral("https://example.com/hover")));
+
+    QEvent leave(QEvent::Leave);
+    QCoreApplication::sendEvent(textEdit->viewport(), &leave);
+    QCOMPARE(statusLabel->text(), QStringLiteral("已更新"));
+}
+
+void MarkdownPreviewDockLifecycleTest::zoomControlsAndKeyboardShortcuts()
+{
+    MarkdownPreviewDock dock;
+    QWidget *preview = createNativePreview();
+    QWidget editor;
+    QTextEdit *textEdit = preview->findChild<QTextEdit *>();
+    textEdit->setMarkdown(QStringLiteral("# Heading\n\nBody text"));
+    QVERIFY(dock.adoptNativePreview(preview, textEdit, QStringLiteral("zoom.md"), &editor, 1));
+    dock.resize(500, 400);
+    dock.show();
+    QCoreApplication::processEvents();
+
+    auto *zoomButton = dock.findChild<QToolButton *>(QStringLiteral("NddMarkdownZoomButton"));
+    QVERIFY(zoomButton);
+    QCOMPARE(zoomButton->text(), QStringLiteral("100%"));
+    const qreal basePoints = textEdit->document()->defaultFont().pointSizeF();
+
+    QTest::keyClick(textEdit, Qt::Key_Equal, Qt::ControlModifier);
+    QVERIFY(textEdit->document()->defaultFont().pointSizeF() > basePoints);
+    QVERIFY(zoomButton->text() != QStringLiteral("100%"));
+
+    QTest::keyClick(textEdit, Qt::Key_Minus, Qt::ControlModifier);
+    QCOMPARE(textEdit->document()->defaultFont().pointSizeF(), basePoints);
+    QCOMPARE(zoomButton->text(), QStringLiteral("100%"));
+
+    QTest::keyClick(textEdit, Qt::Key_Plus, Qt::ControlModifier);
+    QVERIFY(textEdit->document()->defaultFont().pointSizeF() > basePoints);
+    zoomButton->click();
+    QCOMPARE(textEdit->document()->defaultFont().pointSizeF(), basePoints);
+    QCOMPARE(zoomButton->text(), QStringLiteral("100%"));
+}
+
+void MarkdownPreviewDockLifecycleTest::readingPreferencesAndTypographyOptions()
+{
+    MarkdownPreviewDock dock;
+    dock.findChild<QAction *>(QStringLiteral("NddMarkdownOutlineVisible"))->setChecked(false);
+    QWidget *preview = createNativePreview();
+    QWidget editor;
+    QTextEdit *textEdit = preview->findChild<QTextEdit *>();
+    textEdit->setMarkdown(QStringLiteral("Paragraph line.\n\n> Quoted line."));
+    QVERIFY(dock.adoptNativePreview(preview, textEdit, QStringLiteral("prefs.md"), &editor, 1));
+    dock.resize(1100, 600);
+    dock.show();
+    QCoreApplication::processEvents();
+
+    QVERIFY(textEdit->document()->rootFrame()->frameFormat().leftMargin() > 20.0);
+    dock.findChild<QAction *>(QStringLiteral("NddMarkdownLimitReadingWidth"))->setChecked(false);
+    QCoreApplication::processEvents();
+    QCOMPARE(textEdit->document()->rootFrame()->frameFormat().leftMargin(), 14.0);
+
+    auto *relaxed = dock.findChild<QAction *>(QStringLiteral("NddMarkdownRelaxedLineHeight"));
+    QVERIFY(relaxed->isChecked());
+    QCOMPARE(textEdit->document()->begin().blockFormat().lineHeightType(),
+             int(QTextBlockFormat::ProportionalHeight));
+    relaxed->setChecked(false);
+    QCoreApplication::processEvents();
+    QCOMPARE(textEdit->document()->begin().blockFormat().lineHeightType(),
+             int(QTextBlockFormat::SingleHeight));
+
+    auto *sans = dock.findChild<QAction *>(QStringLiteral("NddMarkdownSansReadingFont"));
+    QVERIFY(!sans->isChecked());
+    sans->setChecked(true);
+    QCoreApplication::processEvents();
+    QVERIFY(!textEdit->document()->defaultFont().family().isEmpty());
 }
 
 QTEST_MAIN(MarkdownPreviewDockLifecycleTest)

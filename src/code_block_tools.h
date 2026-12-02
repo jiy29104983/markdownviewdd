@@ -30,6 +30,9 @@ public:
     static constexpr int HeaderOriginalMargin = QTextFormat::UserProperty + 50;
     static constexpr int HeaderHeight = 28;
     static constexpr int RootOriginalMargin = QTextFormat::UserProperty + 51;
+    static constexpr int TerminalPaddingProperty = QTextFormat::UserProperty + 52;
+    static constexpr int ImageOriginalWidthProperty = QTextFormat::UserProperty + 53;
+    static constexpr int ImageOriginalHeightProperty = QTextFormat::UserProperty + 54;
     static QString htmlForExport(const QTextDocument *document);
     void setClipboardWriter(ClipboardWriter writer);
     void setSnapshotValidator(std::function<bool(QWidget *, quint64)> validator) { m_validator = std::move(validator); }

@@ -12,10 +12,14 @@
 #include <QRegularExpression>
 #include <QMenuBar>
 #include <QPointer>
+#include <QSettings>
 #include <QTabWidget>
+#include <QTemporaryDir>
 #include <QTextEdit>
 #include <QVBoxLayout>
 #include <QtTest>
+
+#include <memory>
 
 extern "C" {
 bool NDD_PROC_IDENTIFY(NDD_PROC_DATA *data);
@@ -150,13 +154,24 @@ class PluginMultiWindowTest final : public QObject
     Q_OBJECT
 
 private slots:
+    void init();
     void initializesAndOperatesEachHostWindowIndependently();
     void repeatedInitializationIsIdempotent();
     void closingOneWindowKeepsTheOtherControllerAlive();
     void contextMenuBridgeOnlyHandlesItsOwnWindow();
     void filePathChangeOnlyUpdatesOwningWindow();
     void refreshModesAndContextMenusAreWindowLocal();
+
+private:
+    std::unique_ptr<QTemporaryDir> m_settingsDir;
 };
+
+void PluginMultiWindowTest::init()
+{
+    m_settingsDir.reset(new QTemporaryDir);
+    QVERIFY(m_settingsDir->isValid());
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settingsDir->path());
+}
 
 void PluginMultiWindowTest::initializesAndOperatesEachHostWindowIndependently()
 {

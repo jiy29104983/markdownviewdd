@@ -4,6 +4,7 @@
 #include "host_adapter.h"
 #include "markdown_preview_dock.h"
 #include "ndd_plugin_api.h"
+#include "reading_settings.h"
 
 #include <QAbstractScrollArea>
 #include <QAction>
@@ -33,6 +34,7 @@ constexpr int kMaximumRenderDebounceMs = 2000;
 constexpr int kRenderDurationMultiplier = 3;
 constexpr qint64 kSlowRenderThresholdMs = 750;
 constexpr qint64 kLargeDocumentThresholdBytes = 1024 * 1024;
+constexpr qint64 kLargeDocumentThresholdChars = 1024 * 1024;
 constexpr int kNativePreviewCacheCapacity = 3;
 }
 
@@ -43,13 +45,19 @@ PreviewController::PreviewController(QWidget *notepad, HostAdapter *hostAdapter)
       m_ownsHostAdapter(!hostAdapter)
 {
     Diagnostics::write(this, QStringLiteral("PreviewController constructor entered"));
+    m_refreshMode = ReadingSettings::refreshMode();
+    m_syncScrolling = ReadingSettings::syncScrolling();
     m_dock = new MarkdownPreviewDock(notepad);
     if (auto *mainWindow = qobject_cast<QMainWindow *>(notepad)) {
-        mainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dock);
+        mainWindow->addDockWidget(ReadingSettings::dockArea(), m_dock);
+        connect(m_dock, &QDockWidget::dockLocationChanged, this,
+                [](Qt::DockWidgetArea area) { ReadingSettings::setDockArea(area); });
     } else {
         m_dock->setFloating(true);
         m_dock->resize(520, 720);
     }
+    m_dock->setRefreshMode(m_refreshMode);
+    m_dock->setSyncScrolling(m_syncScrolling);
     const QPointer<PreviewController> copyGuard(this);
     m_dock->setCodeCopyValidator([copyGuard](QWidget *editor, quint64 version) {
         if (!copyGuard || copyGuard->m_renderInProgress)
@@ -99,6 +107,10 @@ PreviewController::PreviewController(QWidget *notepad, HostAdapter *hostAdapter)
     connect(m_dock, &MarkdownPreviewDock::nativeZoomChanged, this, [this](qreal zoom) {
         m_previewZoom = zoom;
     });
+    connect(m_dock, &MarkdownPreviewDock::zoomResetRequested,
+            this, &PreviewController::restoreHostFontSize);
+    connect(m_dock, &MarkdownPreviewDock::exportRequested,
+            this, &PreviewController::exportCurrentHtml);
     connect(m_dock, &MarkdownPreviewDock::refreshRequested,
             this, &PreviewController::renderNow);
     connect(m_dock, &MarkdownPreviewDock::displayedPreviewDestroyed, this, [this]() {
@@ -453,8 +465,15 @@ void PreviewController::renderScheduled()
     const bool allowInitialRender = m_scheduledInitialRender;
     synchronizeActiveEditor();
     if (!scheduledEditor || scheduledEditor != m_editor ||
-        scheduledVersion != m_contentVersion ||
-        !automaticRenderAllowed(allowInitialRender)) {
+        scheduledVersion != m_contentVersion) {
+        return;
+    }
+    if (PreviewCacheEntry *entry = previewCacheEntry(m_editor.data())) {
+        refreshSourceSizePolicy(entry);
+    }
+    updateLargeDocumentPolicy(m_lastRenderDurationMs);
+    if (!automaticRenderAllowed(allowInitialRender)) {
+        publishStatus();
         return;
     }
     renderCurrentDocument(false);
@@ -466,6 +485,7 @@ void PreviewController::setRefreshMode(RefreshMode mode)
         return;
     }
     m_refreshMode = mode;
+    ReadingSettings::setRefreshMode(mode);
     m_renderTimer->stop();
     m_scheduledEditor = nullptr;
     synchronizeActiveEditor();
@@ -501,9 +521,13 @@ QString PreviewController::protectionReason() const
     if (!m_performanceProtected) {
         return QString();
     }
-    return m_lastRenderDurationMs >= kSlowRenderThresholdMs
-        ? tr("最近完整渲染耗时达到 750 ms，后续自动刷新受性能保护限制。")
-        : tr("文件大小达到 1 MiB，后续自动刷新受性能保护限制。");
+    if (m_lastRenderDurationMs >= kSlowRenderThresholdMs) {
+        return tr("最近完整渲染耗时达到 750 ms，后续自动刷新受性能保护限制。");
+    }
+    if (fileExceedsAutomaticRefreshLimit()) {
+        return tr("文件大小达到 1 MiB，后续自动刷新受性能保护限制。");
+    }
+    return tr("文档内容达到 100 万字符，后续自动刷新受性能保护限制。");
 }
 
 void PreviewController::publishStatus()
@@ -555,7 +579,9 @@ void PreviewController::publishStatus()
             details = status.error;
             break;
         }
-        m_dock->setRefreshStatus(text, details, status.state == PreviewState::Failed);
+        const bool needsRefresh = status.state == PreviewState::Pending ||
+            status.state == PreviewState::Paused;
+        m_dock->setRefreshStatus(text, details, status.state == PreviewState::Failed, needsRefresh);
     }
     updateExportActionState();
 }
@@ -640,6 +666,7 @@ bool PreviewController::renderCurrentDocument(bool allowHiddenDock,
             textEdit ? textEdit->document() : nullptr, renderEditor, renderVersion);
         QString mappingError;
         QVector<CodeBlockRecord> codeBlocks;
+        qint64 readChars = -1;
         {
             const SourceReadResult source = m_hostAdapter->readSource(renderEditor);
             synchronizeActiveEditor();
@@ -659,8 +686,11 @@ bool PreviewController::renderCurrentDocument(bool allowHiddenDock,
             }
             if (!source.available) {
                 mappingError = source.error;
-            } else if (!mapHeadingSource(&headings, source.text)) {
-                mappingError = tr("标题与源码的对应关系尚不能可靠确认。仅定位预览。");
+            } else {
+                readChars = source.text.size();
+                if (!mapHeadingSource(&headings, source.text)) {
+                    mappingError = tr("标题与源码的对应关系尚不能可靠确认。仅定位预览。");
+                }
             }
             codeBlocks = indexCodeBlocks(textEdit->document(), renderEditor, renderVersion,
                                          source.available ? &source.text : nullptr);
@@ -671,6 +701,9 @@ bool PreviewController::renderCurrentDocument(bool allowHiddenDock,
             entry->codeBlocks = codeBlocks;
             entry->mappingError = mappingError;
             entry->headingVersion = renderVersion;
+            if (readChars >= 0) {
+                entry->sourceExceedsLimit = readChars >= kLargeDocumentThresholdChars;
+            }
         }
     }
     const qint64 operationDurationMs = elapsed.elapsed();
@@ -768,7 +801,10 @@ void PreviewController::restoreHostFontSize()
 
 void PreviewController::setSyncScrolling(bool enabled)
 {
-    m_syncScrolling = enabled;
+    if (m_syncScrolling != enabled) {
+        m_syncScrolling = enabled;
+        ReadingSettings::setSyncScrolling(enabled);
+    }
     if (m_syncAction && m_syncAction->isChecked() != enabled) {
         m_syncAction->setChecked(enabled);
     }
@@ -905,6 +941,7 @@ void PreviewController::attachEditor(QWidget *editor)
     m_lastScrollEditor = nullptr;
     m_lastRenderDurationMs = entry ? entry->lastFullRenderDurationMs : 0;
     m_lastHostError = entry ? entry->error : QString();
+    refreshSourceSizePolicy(previewCacheEntry(editor));
     updateLargeDocumentPolicy(m_lastRenderDurationMs);
 
     if (m_editor) {
@@ -1008,18 +1045,32 @@ void PreviewController::handleFilePathChanged()
     scheduleAutomaticRender();
 }
 
+void PreviewController::refreshSourceSizePolicy(PreviewCacheEntry *entry)
+{
+    if (!entry || !entry->editor) {
+        return;
+    }
+    const qint64 count = m_hostAdapter->sourceCharacterCount(entry->editor.data());
+    if (count >= 0) {
+        entry->sourceExceedsLimit = count >= kLargeDocumentThresholdChars;
+    }
+}
+
 void PreviewController::updateLargeDocumentPolicy(qint64 renderDurationMs)
 {
     const bool fileIsLarge = fileExceedsAutomaticRefreshLimit();
+    const PreviewCacheEntry *entry = previewCacheEntry(m_editor.data());
+    const bool bufferIsLarge = entry && entry->sourceExceedsLimit;
     const bool renderWasSlow = renderDurationMs >= kSlowRenderThresholdMs;
     const bool wasProtected = m_performanceProtected;
-    m_performanceProtected = fileIsLarge || renderWasSlow;
+    m_performanceProtected = fileIsLarge || bufferIsLarge || renderWasSlow;
     if (m_performanceProtected && !wasProtected) {
         const qint64 fileBytes = m_editor
             ? QFileInfo(m_hostAdapter->filePath(m_editor.data())).size() : 0;
         Diagnostics::write(this,
-            QStringLiteral("performance protection enabled: fileBytes=%1, renderMs=%2")
+            QStringLiteral("performance protection enabled: fileBytes=%1, bufferLarge=%2, renderMs=%3")
                 .arg(fileBytes)
+                .arg(bufferIsLarge)
                 .arg(renderDurationMs));
     }
 }
@@ -1135,6 +1186,9 @@ void PreviewController::updateExportActionState()
     }
     if (m_exportAction) {
         m_exportAction->setEnabled(enabled);
+    }
+    if (m_dock) {
+        m_dock->setExportEnabled(enabled);
     }
 }
 

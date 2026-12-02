@@ -6,6 +6,7 @@
 #include <QClipboard>
 #include <QContextMenuEvent>
 #include <QDropEvent>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
@@ -13,6 +14,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMimeData>
+#include <QResizeEvent>
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QScopedValueRollback>
@@ -119,45 +121,40 @@ protected:
 PreviewSearch::PreviewSearch(QWidget *parent) : QWidget(parent)
 {
     setObjectName(QStringLiteral("NddMarkdownSearch"));
-    auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(8, 4, 8, 4);
-    auto *row = new QHBoxLayout;
+    m_grid = new QGridLayout(this);
+    m_grid->setContentsMargins(8, 4, 8, 4);
+    m_grid->setHorizontalSpacing(6);
+    m_grid->setVerticalSpacing(4);
     auto *query = new SearchQueryEdit(this);
     m_query = query;
     query->setObjectName(QStringLiteral("NddMarkdownSearchQuery"));
     query->setPlaceholderText(tr("在预览中查找"));
     query->setAccessibleName(tr("预览搜索词"));
     query->setMinimumWidth(40);
+    query->setClearButtonEnabled(true);
     query->multiline = [this]() { m_notice = tr("多行查询仅使用第一行"); updateUi(); };
-    row->addWidget(query, 1);
     m_case = new QCheckBox(tr("区分大小写"), this);
     m_case->setObjectName(QStringLiteral("NddMarkdownSearchCase"));
-    row->addWidget(m_case);
-    layout->addLayout(row);
-    auto *actions = new QHBoxLayout;
     m_count = new QLabel(QStringLiteral("0/0"), this);
     m_count->setObjectName(QStringLiteral("NddMarkdownSearchCount"));
-    actions->addWidget(m_count);
-    actions->addStretch();
-    auto button = [this, actions](const QString &text, const QString &name) {
+    auto button = [this](const QString &text, const QString &name) {
         auto *item = new QToolButton(this);
         item->setText(text);
         item->setObjectName(name);
-        actions->addWidget(item);
         return item;
     };
     m_previous = button(tr("上一处"), QStringLiteral("NddMarkdownSearchPrevious"));
     m_next = button(tr("下一处"), QStringLiteral("NddMarkdownSearchNext"));
-    auto *close = button(tr("关闭"), QStringLiteral("NddMarkdownSearchClose"));
-    PreviewUi::setup(m_previous, PreviewUi::Symbol::Previous, tr("上一处（Shift+Enter）"));
-    PreviewUi::setup(m_next, PreviewUi::Symbol::Next, tr("下一处（Enter）"));
-    PreviewUi::setup(close, PreviewUi::Symbol::Close, tr("关闭搜索（Esc）"));
-    layout->addLayout(actions);
+    m_close = button(tr("关闭"), QStringLiteral("NddMarkdownSearchClose"));
+    PreviewUi::setup(m_previous, PreviewUi::Symbol::Previous, tr("上一处（Shift+Enter / Shift+F3）"));
+    PreviewUi::setup(m_next, PreviewUi::Symbol::Next, tr("下一处（Enter / F3）"));
+    PreviewUi::setup(m_close, PreviewUi::Symbol::Close, tr("关闭搜索（Esc）"));
     m_message = new QLabel(this);
     m_message->setObjectName(QStringLiteral("NddMarkdownSearchMessage"));
     m_message->setTextFormat(Qt::PlainText);
     m_message->setWordWrap(true);
-    layout->addWidget(m_message);
+    m_singleRow = true; // Force initial layout setup in updateLayoutMode().
+    updateLayoutMode();
     connect(query, &QLineEdit::textChanged, this, [this](const QString &text) {
         m_notice.clear();
         const QString line = firstLine(text);
@@ -171,7 +168,7 @@ PreviewSearch::PreviewSearch(QWidget *parent) : QWidget(parent)
     connect(m_case, &QCheckBox::toggled, this, [this]() { m_notice.clear(); restart(false); });
     connect(m_previous, &QToolButton::clicked, this, [this]() { navigate(-1); });
     connect(m_next, &QToolButton::clicked, this, [this]() { navigate(1); });
-    connect(close, &QToolButton::clicked, this, &PreviewSearch::closeSearch);
+    connect(m_close, &QToolButton::clicked, this, &PreviewSearch::closeSearch);
     for (auto *child : findChildren<QWidget *>()) child->installEventFilter(this);
     hide();
     updateUi();
@@ -258,7 +255,19 @@ void PreviewSearch::openSearch()
     if (!m_open) {
         m_open = true;
         show();
+        updateLayoutMode();
+        if (usable() && m_view->textCursor().hasSelection()) {
+            const QString selected = firstLine(m_view->textCursor().selectedText());
+            if (!selected.isEmpty() && selected.size() <= 200) {
+                m_query->setText(selected);
+            }
+        }
         restart(false);
+    } else if (usable() && m_view->textCursor().hasSelection()) {
+        const QString selected = firstLine(m_view->textCursor().selectedText());
+        if (!selected.isEmpty() && selected.size() <= 200 && selected != m_query->text()) {
+            m_query->setText(selected);
+        }
     }
     m_query->setFocus(Qt::ShortcutFocusReason);
     m_query->selectAll();
@@ -296,14 +305,20 @@ bool PreviewSearch::handleKey(QObject *watched, QEvent *event)
     auto *key = static_cast<QKeyEvent *>(event);
     if (static_cast<SearchQueryEdit *>(m_query)->composing) return false;
     const bool find = key->matches(QKeySequence::Find);
+    const bool findNext = m_open && (key->matches(QKeySequence::FindNext) ||
+        (key->key() == Qt::Key_F3 && key->modifiers() == Qt::NoModifier));
+    const bool findPrevious = m_open && (key->matches(QKeySequence::FindPrevious) ||
+        (key->key() == Qt::Key_F3 && key->modifiers() == Qt::ShiftModifier));
     const bool enter = m_open && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) &&
         (key->modifiers() == Qt::NoModifier || key->modifiers() == Qt::ShiftModifier);
     const bool escape = m_open && key->key() == Qt::Key_Escape && key->modifiers() == Qt::NoModifier;
-    if (!find && !enter && !escape) return false;
+    if (!find && !findNext && !findPrevious && !enter && !escape) return false;
     key->accept();
     if (event->type() == QEvent::KeyPress) {
         if (find) openSearch();
         else if (escape) closeSearch();
+        else if (findPrevious) navigate(-1);
+        else if (findNext) navigate(1);
         else navigate(key->modifiers() == Qt::ShiftModifier ? -1 : 1);
     }
     return true;
@@ -313,6 +328,46 @@ bool PreviewSearch::eventFilter(QObject *watched, QEvent *event)
 {
     if (handleKey(watched, event)) return true;
     return QWidget::eventFilter(watched, event);
+}
+
+void PreviewSearch::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    updateLayoutMode();
+}
+
+void PreviewSearch::updateLayoutMode()
+{
+    if (!m_grid) return;
+    const bool single = width() >= 460;
+    if (single == m_singleRow && m_grid->count() > 0) return;
+    m_singleRow = single;
+    while (m_grid->count() > 0) {
+        delete m_grid->takeAt(0);
+    }
+    for (int col = 0; col < 6; ++col) {
+        m_grid->setColumnStretch(col, 0);
+    }
+    if (single) {
+        m_grid->addWidget(m_query, 0, 0);
+        m_grid->addWidget(m_case, 0, 1);
+        m_grid->addWidget(m_count, 0, 2);
+        m_grid->addWidget(m_previous, 0, 3);
+        m_grid->addWidget(m_next, 0, 4);
+        m_grid->addWidget(m_close, 0, 5);
+        m_grid->setColumnStretch(0, 1);
+        m_grid->addWidget(m_message, 1, 0, 1, 6);
+    } else {
+        m_grid->addWidget(m_query, 0, 0, 1, 4);
+        m_grid->addWidget(m_case, 0, 4, 1, 2, Qt::AlignRight | Qt::AlignVCenter);
+        m_grid->addWidget(m_count, 1, 0, 1, 2);
+        m_grid->addWidget(m_previous, 1, 3);
+        m_grid->addWidget(m_next, 1, 4);
+        m_grid->addWidget(m_close, 1, 5);
+        m_grid->setColumnStretch(0, 1);
+        m_grid->setColumnStretch(2, 1);
+        m_grid->addWidget(m_message, 2, 0, 1, 6);
+    }
 }
 
 void PreviewSearch::stop(bool repaint)
@@ -487,9 +542,27 @@ void PreviewSearch::updateHighlights()
     }
     // Geometry queries during Qt's lazy initial layout can synchronously advance
     // many unlaid blocks. Inspect existing public QTextLayout data without asking
-    // for documentSize()/hitTest(), and let the native layout timer finish first.
+    // for documentSize()/hitTest(): if the visible viewport region is already
+    // laid out, highlight immediately; otherwise let Qt's layout timer advance.
     const QTextBlock lastBlock = m_document->lastBlock();
-    if (lastBlock.isValid() && lastBlock.layout()->lineCount() == 0) {
+    bool layoutReady = !lastBlock.isValid() || lastBlock.layout()->lineCount() > 0;
+    if (!layoutReady) {
+        QScrollBar *bar = m_view->verticalScrollBar();
+        const qreal targetBottom = static_cast<qreal>(bar ? bar->value() : 0) +
+            static_cast<qreal>(m_view->viewport()->height());
+        qreal laidBottom = 0.0;
+        for (QTextBlock block = m_document->begin(); block.isValid(); block = block.next()) {
+            if (!block.layout() || block.layout()->lineCount() == 0) {
+                break;
+            }
+            laidBottom += block.layout()->boundingRect().height();
+            if (laidBottom >= targetBottom) {
+                layoutReady = true;
+                break;
+            }
+        }
+    }
+    if (!layoutReady) {
         if (!m_waitingForLayout) {
             m_waitingForLayout = true;
             updateUi();

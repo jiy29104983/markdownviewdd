@@ -4,6 +4,7 @@
 #include "heading_outline.h"
 #include "preview_search.h"
 #include "code_block_tools.h"
+#include "reading_settings.h"
 #include "saved_markdown_font.h"
 
 #include <QAbstractSlider>
@@ -25,15 +26,19 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QFontDatabase>
+#include <QFontInfo>
 #include <QHBoxLayout>
+#include <QImage>
+#include <QImageReader>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QMessageBox>
 #include <QMimeDatabase>
 #include <QPalette>
+#include <QPixmap>
 #include <QRegularExpression>
 #include <QSaveFile>
-#include <QSettings>
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QScopedValueRollback>
@@ -44,6 +49,7 @@
 #include <QTextEdit>
 #include <QTextFrame>
 #include <QTextFragment>
+#include <QTextImageFormat>
 #include <QTextTable>
 #include <QtMath>
 #include <QTimer>
@@ -56,9 +62,111 @@
 
 namespace {
 constexpr int kLayoutSyncDelayMs = 32;
+constexpr int kFeedbackAutoHideMs = 5000;
+constexpr int kOutlineSaveDelayMs = 200;
+constexpr qreal kDefaultDocumentMargin = 14.0;
+constexpr int kReadingWidthViewportThreshold = 860;
+constexpr qreal kMaxReadingWidth = 780.0;
 constexpr auto kStyleRevision = "_markdownview_font_style_revision";
 constexpr auto kDocumentRevision = "_markdownview_font_document_revision";
+constexpr auto kHasImagesProperty = "_markdownview_has_images";
+constexpr auto kImageViewportWidthProperty = "_markdownview_image_viewport_width";
 constexpr int kCodeFormatProperty = QTextFormat::UserProperty + 2;
+
+QString sansReadingFontFamily()
+{
+    const QStringList available = QFontDatabase().families();
+#if defined(Q_OS_WIN)
+    const QStringList candidates = {
+        QStringLiteral("Microsoft YaHei UI"),
+        QStringLiteral("Segoe UI"),
+        QStringLiteral("Microsoft YaHei")
+    };
+#elif defined(Q_OS_MAC)
+    const QStringList candidates = {
+        QStringLiteral("PingFang SC"),
+        QStringLiteral("Helvetica Neue")
+    };
+#else
+    const QStringList candidates = {
+        QStringLiteral("Noto Sans CJK SC"),
+        QStringLiteral("Noto Sans"),
+        QStringLiteral("DejaVu Sans")
+    };
+#endif
+    for (const QString &candidate : candidates) {
+        if (available.contains(candidate, Qt::CaseInsensitive)) {
+            return candidate;
+        }
+    }
+    return QFontInfo(QFontDatabase::systemFont(QFontDatabase::GeneralFont)).family();
+}
+
+QColor blendedColor(const QColor &a, const QColor &b, qreal aWeight)
+{
+    const qreal bWeight = 1.0 - aWeight;
+    return QColor(
+        qRound(a.red() * aWeight + b.red() * bWeight),
+        qRound(a.green() * aWeight + b.green() * bWeight),
+        qRound(a.blue() * aWeight + b.blue() * bWeight));
+}
+
+bool isCodeBlockFormat(const QTextBlockFormat &format)
+{
+    return format.hasProperty(QTextFormat::BlockCodeFence) ||
+        format.hasProperty(QTextFormat::BlockCodeLanguage);
+}
+
+bool sameCodeRun(const QTextBlock &a, const QTextBlock &b)
+{
+    if (!a.isValid() || !b.isValid()) {
+        return false;
+    }
+    const QTextBlockFormat fa = a.blockFormat();
+    const QTextBlockFormat fb = b.blockFormat();
+    if (!isCodeBlockFormat(fa) || !isCodeBlockFormat(fb)) {
+        return false;
+    }
+    if (fb.hasProperty(CodeBlockTools::HeaderOriginalMargin) ||
+        fa.hasProperty(CodeBlockTools::TerminalPaddingProperty)) {
+        return false;
+    }
+    return fa.property(QTextFormat::BlockCodeLanguage) == fb.property(QTextFormat::BlockCodeLanguage) &&
+        fa.property(QTextFormat::BlockCodeFence) == fb.property(QTextFormat::BlockCodeFence);
+}
+
+QSizeF imageNaturalSize(QTextDocument *document, const QTextImageFormat &format)
+{
+    if (!document || format.name().isEmpty()) {
+        return QSizeF();
+    }
+    const QUrl raw(format.name());
+    const QUrl resolved = raw.isRelative() ? document->baseUrl().resolved(raw) : raw;
+    for (const QUrl &candidate : {resolved, raw}) {
+        if (!candidate.isValid()) {
+            continue;
+        }
+        const QVariant resource = document->resource(QTextDocument::ImageResource, candidate);
+        if (resource.type() == QVariant::Image) {
+            const QSize size = qvariant_cast<QImage>(resource).size();
+            if (size.isValid() && !size.isEmpty()) {
+                return QSizeF(size);
+            }
+        } else if (resource.type() == QVariant::Pixmap) {
+            const QSize size = qvariant_cast<QPixmap>(resource).size();
+            if (size.isValid() && !size.isEmpty()) {
+                return QSizeF(size);
+            }
+        }
+    }
+    if (resolved.isLocalFile()) {
+        const QSize size = QImageReader(resolved.toLocalFile()).size();
+        if (size.isValid() && !size.isEmpty()) {
+            return QSizeF(size);
+        }
+    }
+    return QSizeF();
+}
 
 qreal headingRatio(int level)
 {
@@ -234,6 +342,15 @@ MarkdownPreviewDock::MarkdownPreviewDock(QWidget *parent)
     auto *toolbarLayout = new QHBoxLayout(toolbar);
     toolbarLayout->setContentsMargins(10, 4, 10, 4);
 
+    m_wrapCode = ReadingSettings::codeVisualWrap();
+    m_useSansFont = ReadingSettings::useSansFont();
+    m_headingIndent = ReadingSettings::headingIndent();
+    m_relaxedLineHeight = ReadingSettings::relaxedLineHeight();
+    m_limitReadingWidth = ReadingSettings::limitReadingWidth();
+    m_outlineWanted = ReadingSettings::outlineVisible();
+    m_outlineOnRight = ReadingSettings::outlineOnRight();
+    m_outlineWidth = ReadingSettings::outlineWidth();
+
     m_dockOwner = qobject_cast<QMainWindow *>(parent);
     auto *title = new QWidget(this);
     title->setObjectName(QStringLiteral("NddMarkdownTitleBar"));
@@ -241,6 +358,9 @@ MarkdownPreviewDock::MarkdownPreviewDock(QWidget *parent)
     titleLayout->setContentsMargins(10, 2, 4, 2);
     titleLayout->setSpacing(4);
     auto *caption = new QLabel(tr("预览"), title);
+    QFont captionFont = caption->font();
+    captionFont.setBold(true);
+    caption->setFont(captionFont);
     caption->setAttribute(Qt::WA_TransparentForMouseEvents);
     titleLayout->addWidget(caption);
     m_documentLabel = new QLabel(title);
@@ -278,16 +398,16 @@ MarkdownPreviewDock::MarkdownPreviewDock(QWidget *parent)
     auto *refreshLayout = new QHBoxLayout(refreshGroup);
     refreshLayout->setContentsMargins(1, 1, 1, 1);
     refreshLayout->setSpacing(0);
-    auto *refreshButton = new QToolButton(refreshGroup);
-    refreshButton->setObjectName(QStringLiteral("NddMarkdownRefreshButton"));
-    PreviewUi::setup(refreshButton, PreviewUi::Symbol::Refresh, tr("立即刷新当前文档"));
-    refreshLayout->addWidget(refreshButton);
+    m_refreshButton = new QToolButton(refreshGroup);
+    m_refreshButton->setObjectName(QStringLiteral("NddMarkdownRefreshButton"));
+    PreviewUi::setup(m_refreshButton, PreviewUi::Symbol::Refresh, tr("立即刷新当前文档"));
+    refreshLayout->addWidget(m_refreshButton);
     m_modeButton = new QToolButton(refreshGroup);
     m_modeButton->setObjectName(QStringLiteral("NddMarkdownRefreshMode"));
     m_modeButton->setAccessibleName(tr("刷新模式"));
     m_modeButton->setToolTip(tr("选择当前窗口的刷新模式"));
     m_modeButton->setFocusPolicy(Qt::StrongFocus);
-    m_modeButton->setMinimumHeight(28);
+    m_modeButton->setMinimumSize(28, 28);
     m_modeButton->setPopupMode(QToolButton::InstantPopup);
     auto *modeMenu = new QMenu(m_modeButton);
     auto *modeGroup = new QActionGroup(modeMenu);
@@ -326,6 +446,26 @@ MarkdownPreviewDock::MarkdownPreviewDock(QWidget *parent)
     m_themeStyleTimer->setSingleShot(true);
     m_themeStyleTimer->setInterval(0);
 
+    m_resizeStyleTimer = new QTimer(this);
+    m_resizeStyleTimer->setSingleShot(true);
+    m_resizeStyleTimer->setInterval(0);
+
+    m_feedbackTimer = new QTimer(this);
+    m_feedbackTimer->setSingleShot(true);
+    m_feedbackTimer->setInterval(kFeedbackAutoHideMs);
+    connect(m_feedbackTimer, &QTimer::timeout, this, [this]() {
+        if (m_feedbackLabel) {
+            m_feedbackLabel->hide();
+        }
+    });
+
+    m_outlineSaveTimer = new QTimer(this);
+    m_outlineSaveTimer->setSingleShot(true);
+    m_outlineSaveTimer->setInterval(kOutlineSaveDelayMs);
+    connect(m_outlineSaveTimer, &QTimer::timeout, this, [this]() {
+        ReadingSettings::setOutlineWidth(m_outlineWidth);
+    });
+
     m_browser = new QTextBrowser(container);
     m_browser->setObjectName(QStringLiteral("NddMarkdownPreviewBrowser"));
     m_browser->setOpenLinks(false);
@@ -337,6 +477,12 @@ MarkdownPreviewDock::MarkdownPreviewDock(QWidget *parent)
     m_search = new PreviewSearch(container);
     layout->addWidget(m_search);
     m_codeTools = new CodeBlockTools(container);
+    m_outlineButton = new QToolButton(toolbar);
+    PreviewUi::setup(m_outlineButton, PreviewUi::Symbol::Outline, tr("显示／隐藏标题大纲"));
+    m_outlineButton->setObjectName(QStringLiteral("NddMarkdownOutlineButton"));
+    m_outlineButton->setCheckable(true);
+    m_outlineButton->setChecked(m_outlineWanted);
+    toolbarLayout->addWidget(m_outlineButton);
     auto *searchButton = new QToolButton(toolbar);
     PreviewUi::setup(searchButton, PreviewUi::Symbol::Search, tr("在预览中查找（Ctrl+F）"));
     searchButton->setObjectName(QStringLiteral("NddMarkdownSearchOpen"));
@@ -354,13 +500,14 @@ MarkdownPreviewDock::MarkdownPreviewDock(QWidget *parent)
     statusRow->setFixedHeight(30);
     statusLayout->setContentsMargins(8, 4, 8, 4);
     m_statusLabel = new QLabel(tr("没有活动文档"), statusRow);
+    m_savedStatusText = m_statusLabel->text();
     m_statusLabel->setObjectName(QStringLiteral("NddMarkdownPreviewStatusLabel"));
     m_statusLabel->setTextFormat(Qt::PlainText);
     m_statusLabel->setWordWrap(false);
     m_statusLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_statusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse |
                                          Qt::TextSelectableByKeyboard);
-    statusLayout->addWidget(m_statusLabel);
+    statusLayout->addWidget(m_statusLabel, 1);
     m_errorRow = new QWidget(container);
     m_errorRow->setObjectName(QStringLiteral("NddMarkdownErrorRow"));
     auto *errorLayout = new QHBoxLayout(m_errorRow);
@@ -385,7 +532,8 @@ MarkdownPreviewDock::MarkdownPreviewDock(QWidget *parent)
     m_feedbackLabel->setObjectName(QStringLiteral("NddMarkdownLinkFeedback"));
     m_feedbackLabel->setTextFormat(Qt::PlainText);
     m_feedbackLabel->setWordWrap(false);
-    m_feedbackLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_feedbackLabel->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+    m_feedbackLabel->setMaximumWidth(260);
     m_feedbackLabel->setMargin(0);
     m_feedbackLabel->hide();
 
@@ -398,15 +546,32 @@ MarkdownPreviewDock::MarkdownPreviewDock(QWidget *parent)
     previewLayout->setContentsMargins(0, 0, 0, 0);
     previewLayout->addWidget(m_browser);
     m_contentLayout = previewLayout;
-    m_splitter->addWidget(m_outline);
-    m_splitter->addWidget(m_previewContainer);
-    m_splitter->setStretchFactor(0, 0);
-    m_splitter->setStretchFactor(1, 1);
-    m_splitter->setSizes({m_outlineWidth, 400});
+    if (m_outlineOnRight) {
+        m_splitter->addWidget(m_previewContainer);
+        m_splitter->addWidget(m_outline);
+        m_splitter->setStretchFactor(0, 1);
+        m_splitter->setStretchFactor(1, 0);
+        m_splitter->setSizes({400, m_outlineWidth});
+    } else {
+        m_splitter->addWidget(m_outline);
+        m_splitter->addWidget(m_previewContainer);
+        m_splitter->setStretchFactor(0, 0);
+        m_splitter->setStretchFactor(1, 1);
+        m_splitter->setSizes({m_outlineWidth, 400});
+    }
     m_splitter->handle(1)->installEventFilter(this);
     layout->addWidget(m_splitter, 1);
     layout->addWidget(statusRow);
     statusLayout->addWidget(m_feedbackLabel);
+    m_zoomButton = new QToolButton(statusRow);
+    m_zoomButton->setObjectName(QStringLiteral("NddMarkdownZoomButton"));
+    m_zoomButton->setMinimumSize(42, 22);
+    m_zoomButton->setAutoRaise(true);
+    m_zoomButton->setFocusPolicy(Qt::StrongFocus);
+    m_zoomButton->setCursor(Qt::PointingHandCursor);
+    statusLayout->addWidget(m_zoomButton);
+    updateZoomIndicator();
+    connect(m_zoomButton, &QToolButton::clicked, this, &MarkdownPreviewDock::resetNativeZoom);
     m_headingTimer = new QTimer(this);
     m_headingTimer->setSingleShot(true);
     m_headingTimer->setInterval(kLayoutSyncDelayMs);
@@ -415,6 +580,7 @@ MarkdownPreviewDock::MarkdownPreviewDock(QWidget *parent)
             &MarkdownPreviewDock::headingActivated);
     connect(m_splitter, &QSplitter::splitterMoved, this, [this]() {
         m_outlineWidth = m_outline->width();
+        m_outlineSaveTimer->start();
         m_layoutSyncTimer->start();
         m_headingTimer->start();
     });
@@ -428,15 +594,24 @@ MarkdownPreviewDock::MarkdownPreviewDock(QWidget *parent)
     m_outlineVisibleAction = visible;
     visible->setObjectName(QStringLiteral("NddMarkdownOutlineVisible"));
     visible->setCheckable(true);
-    visible->setChecked(true);
+    visible->setChecked(m_outlineWanted);
+    connect(m_outlineButton, &QToolButton::clicked, visible, &QAction::trigger);
     connect(visible, &QAction::toggled, this, [this](bool show) {
         preserveLayoutTarget();
         m_outlineWanted = show;
+        {
+            const QSignalBlocker blocker(m_outlineButton);
+            m_outlineButton->setChecked(show);
+        }
+        if (!ReadingSettings::setOutlineVisible(show)) {
+            setNavigationFeedback(tr("大纲显隐已应用，但无法保存偏好。"));
+        }
         updateResponsiveLayout();
         if (show) explainCompactOutline();
         m_layoutSyncTimer->start();
     });
-    auto *positionMenu = settingsMenu->addMenu(tr("大纲位置：左侧(&P)"));
+    auto *positionMenu = settingsMenu->addMenu(
+        m_outlineOnRight ? tr("大纲位置：右侧(&P)") : tr("大纲位置：左侧(&P)"));
     m_outlinePositionMenu = positionMenu;
     positionMenu->setObjectName(QStringLiteral("NddMarkdownOutlinePosition"));
     auto *sideGroup = new QActionGroup(positionMenu);
@@ -444,40 +619,67 @@ MarkdownPreviewDock::MarkdownPreviewDock(QWidget *parent)
         auto *side = positionMenu->addAction(right ? tr("右侧(&R)") : tr("左侧(&L)"));
         side->setObjectName(right ? QStringLiteral("NddMarkdownOutlineRight") : QStringLiteral("NddMarkdownOutlineLeft"));
         side->setCheckable(true);
-        side->setChecked(!right);
+        side->setChecked(right == m_outlineOnRight);
         sideGroup->addAction(side);
         connect(side, &QAction::triggered, this, [this, right]() { setOutlineOnRight(right); });
     }
     settingsMenu->addSeparator();
     settingsMenu->addSection(tr("阅读"));
-    QSettings codeSettings(QSettings::IniFormat, QSettings::UserScope,
-                           QStringLiteral("markdownviewdd"), QStringLiteral("reading"));
-    m_wrapCode = codeSettings.value(QStringLiteral("codeBlocks/visualWrap"), true).toBool();
-    auto *wrap = settingsMenu->addAction(tr("代码块自动换行"));
-    wrap->setObjectName(QStringLiteral("NddMarkdownCodeWrap"));
-    wrap->setCheckable(true);
-    wrap->setChecked(m_wrapCode);
-    wrap->setToolTip(tr("关闭后保持长行，按需使用预览水平滚动条"));
-    connect(wrap, &QAction::toggled, this, [this](bool enabled) {
-        preserveLayoutTarget();
-        m_wrapCode = enabled;
-        QSettings saved(QSettings::IniFormat, QSettings::UserScope,
-                        QStringLiteral("markdownviewdd"), QStringLiteral("reading"));
-        saved.setValue(QStringLiteral("codeBlocks/visualWrap"), enabled);
-        saved.sync();
-        ++m_styleRevision;
-        refreshDocumentStyle(m_previewEditor, m_previewContentVersion);
-        m_layoutSyncTimer->start();
-        if (saved.status() != QSettings::NoError)
-            setNavigationFeedback(tr("长行显示已应用，但无法保存偏好；重开后可能恢复默认。"));
-    });
-    settings->setMenu(settingsMenu);
-    toolbarLayout->addWidget(settings);
+
+    auto addReadingOption = [this, settingsMenu](const QString &text, const QString &objectName,
+                                                 const QString &tooltip, bool &target,
+                                                 bool (*saver)(bool)) {
+        auto *action = settingsMenu->addAction(text);
+        action->setObjectName(objectName);
+        action->setCheckable(true);
+        action->setChecked(target);
+        if (!tooltip.isEmpty()) {
+            action->setToolTip(tooltip);
+        }
+        connect(action, &QAction::toggled, this, [this, &target, saver](bool enabled) {
+            preserveLayoutTarget();
+            target = enabled;
+            const bool savedOk = saver(enabled);
+            ++m_styleRevision;
+            refreshDocumentStyle(m_previewEditor, m_previewContentVersion);
+            m_layoutSyncTimer->start();
+            if (!savedOk) {
+                setNavigationFeedback(tr("阅读设置已应用，但无法保存偏好；重开后可能恢复默认。"));
+            }
+        });
+        return action;
+    };
+
+    addReadingOption(tr("代码块自动换行"), QStringLiteral("NddMarkdownCodeWrap"),
+                     tr("关闭后保持长行，按需使用预览水平滚动条"),
+                     m_wrapCode, &ReadingSettings::setCodeVisualWrap);
+    addReadingOption(tr("使用无衬线阅读字体"), QStringLiteral("NddMarkdownSansReadingFont"),
+                     tr("使用更适合正文阅读的无衬线字体，代码仍保持等宽"),
+                     m_useSansFont, &ReadingSettings::setUseSansFont);
+    addReadingOption(tr("标题层级缩进"), QStringLiteral("NddMarkdownHeadingIndent"),
+                     tr("按 H1～H6 层级递进缩进标题，关闭时与正文左对齐"),
+                     m_headingIndent, &ReadingSettings::setHeadingIndent);
+    addReadingOption(tr("舒适行距"), QStringLiteral("NddMarkdownRelaxedLineHeight"),
+                     tr("适当拉开普通段落与引用行距以提升可读性"),
+                     m_relaxedLineHeight, &ReadingSettings::setRelaxedLineHeight);
+    addReadingOption(tr("限制阅读宽度"), QStringLiteral("NddMarkdownLimitReadingWidth"),
+                     tr("在宽窗口中限制正文最大宽度并居中排版"),
+                     m_limitReadingWidth, &ReadingSettings::setLimitReadingWidth);
+
+    settingsMenu->addSeparator();
+    m_exportAction = settingsMenu->addAction(tr("导出 HTML(&E)…"));
+    m_exportAction->setObjectName(QStringLiteral("NddMarkdownDockExportHtml"));
+    m_exportAction->setEnabled(false);
+    connect(m_exportAction, &QAction::triggered, this, &MarkdownPreviewDock::exportRequested);
+
     auto *documentDetails = settingsMenu->addAction(tr("文档与状态详情"));
     connect(documentDetails, &QAction::triggered, detailsButton, &QToolButton::click);
+    settings->setMenu(settingsMenu);
+    toolbarLayout->addWidget(settings);
     setWidget(container);
     m_chromeWidgets = {title, toolbar, m_search, m_errorRow, statusRow};
     updateChrome();
+    updateResponsiveLayout();
 
     connect(retryButton, &QToolButton::clicked,
             this, &MarkdownPreviewDock::refreshRequested);
@@ -515,7 +717,7 @@ MarkdownPreviewDock::MarkdownPreviewDock(QWidget *parent)
         });
         dialog->open();
     });
-    connect(refreshButton, &QToolButton::clicked,
+    connect(m_refreshButton, &QToolButton::clicked,
             this, &MarkdownPreviewDock::refreshRequested);
     connect(m_syncButton, &QToolButton::toggled,
             this, &MarkdownPreviewDock::syncScrollingChanged);
@@ -524,6 +726,11 @@ MarkdownPreviewDock::MarkdownPreviewDock(QWidget *parent)
     connect(m_layoutSyncTimer, &QTimer::timeout, this, [this]() {
         if (!isVisible() || !m_syncButton) {
             return;
+        }
+        if (m_nativeTextEdit && m_nativeTextEdit->document() &&
+            (m_nativeTextEdit->document()->property(kHasImagesProperty).toBool() ||
+             m_limitReadingWidth)) {
+            refreshDocumentStyle(m_previewEditor.data(), m_previewContentVersion);
         }
         m_search->updateHighlights();
         if (m_hasNavigationTarget) {
@@ -553,6 +760,12 @@ MarkdownPreviewDock::MarkdownPreviewDock(QWidget *parent)
         }
         m_search->updateHighlights();
     });
+    connect(m_resizeStyleTimer, &QTimer::timeout, this, [this]() {
+        if (m_nativeTextEdit && m_previewEditor && m_previewContentVersion != 0) {
+            refreshDocumentStyle(m_previewEditor.data(), m_previewContentVersion);
+        }
+        m_search->updateHighlights();
+    });
     connect(this, &QDockWidget::visibilityChanged, this, [this](bool visible) {
         m_search->setActive(visible);
         if (!visible) {
@@ -576,9 +789,16 @@ MarkdownPreviewDock::~MarkdownPreviewDock()
     delete m_search;
     m_search = nullptr;
     m_headingTimer->stop();
+    if (m_feedbackTimer) {
+        m_feedbackTimer->stop();
+    }
+    if (m_outlineSaveTimer) {
+        m_outlineSaveTimer->stop();
+    }
     disconnect(m_headingScrollConnection);
     m_layoutSyncTimer->stop();
     m_themeStyleTimer->stop();
+    m_resizeStyleTimer->stop();
     disconnect(m_nativeScrollConnection);
     disconnect(m_nativeScrollRangeConnection);
     disconnect(m_nativeHorizontalActionConnection);
@@ -617,6 +837,19 @@ bool MarkdownPreviewDock::adoptNativePreview(QWidget *previewWindow,
         }
         previewWindow->hide();
         previewWindow->setParent(m_previewContainer, Qt::Widget);
+        textEdit->setFrameShape(QFrame::NoFrame);
+        textEdit->viewport()->setMouseTracking(true);
+        if (auto *mainWindow = qobject_cast<QMainWindow *>(previewWindow)) {
+            if (QWidget *central = mainWindow->centralWidget()) {
+                if (QLayout *centralLayout = central->layout()) {
+                    centralLayout->setContentsMargins(0, 0, 0, 0);
+                    centralLayout->setSpacing(0);
+                }
+            }
+        } else if (QLayout *previewLayout = previewWindow->layout()) {
+            previewLayout->setContentsMargins(0, 0, 0, 0);
+            previewLayout->setSpacing(0);
+        }
 
         m_contentLayout->addWidget(previewWindow);
         m_nativePreview = previewWindow;
@@ -708,6 +941,7 @@ void MarkdownPreviewDock::handleNativePreviewDestroyed()
     m_nativePreview = nullptr;
     m_nativeTextEdit = nullptr;
     m_nativePreviewEditor = nullptr;
+    updateHoverFeedback(QString());
     invalidatePreview();
     m_layoutSyncTimer->stop();
     m_browser->show();
@@ -717,6 +951,7 @@ void MarkdownPreviewDock::handleNativePreviewDestroyed()
 void MarkdownPreviewDock::showMessage(const QString &title,
                                       const QString &message)
 {
+    updateHoverFeedback(QString());
     invalidatePreview();
     if (m_nativePreview) {
         m_nativePreview->hide();
@@ -737,18 +972,35 @@ void MarkdownPreviewDock::setDocumentInfo(const QString &filePath,
     m_documentLabel->setToolTip(m_documentDetails);
     setWindowTitle(m_documentName.isEmpty() ? tr("预览") : tr("预览 · %1").arg(m_documentName));
     updateResponsiveLayout();
+    if (m_feedbackTimer) {
+        m_feedbackTimer->stop();
+    }
     m_feedbackLabel->hide();
 }
 
 void MarkdownPreviewDock::setRefreshStatus(const QString &status,
                                            const QString &details,
-                                           bool failed)
+                                           bool failed,
+                                           bool needsRefresh)
 {
-    m_statusLabel->setText(failed ? tr("待刷新 · 请处理上方错误") : status);
-    m_statusLabel->setToolTip(details);
+    m_refreshFailed = failed;
+    m_refreshPending = needsRefresh;
+    m_savedStatusText = failed ? tr("待刷新 · 请处理上方错误") : status;
     m_statusDetails = details;
+    if (m_hoveredAnchor.isEmpty()) {
+        m_statusLabel->setText(m_savedStatusText);
+        m_statusLabel->setToolTip(details);
+    }
     m_errorLabel->setText(status.section(QChar(0xff1a), 0, 0));
     m_errorRow->setVisible(failed);
+    updateRefreshIndicator();
+}
+
+void MarkdownPreviewDock::setExportEnabled(bool enabled)
+{
+    if (m_exportAction) {
+        m_exportAction->setEnabled(enabled);
+    }
 }
 
 void MarkdownPreviewDock::setRefreshMode(RefreshMode mode)
@@ -756,6 +1008,77 @@ void MarkdownPreviewDock::setRefreshMode(RefreshMode mode)
     m_autoMode->setChecked(mode == RefreshMode::Automatic);
     m_manualMode->setChecked(mode == RefreshMode::Manual);
     m_modeButton->setText(mode == RefreshMode::Automatic ? tr("自动") : tr("手动"));
+}
+
+void MarkdownPreviewDock::updateRefreshIndicator()
+{
+    if (!m_refreshButton) {
+        return;
+    }
+    const PreviewUi::BadgeState badge = m_refreshFailed
+        ? PreviewUi::BadgeState::Error
+        : (m_refreshPending ? PreviewUi::BadgeState::Pending : PreviewUi::BadgeState::None);
+    const QString tip = m_refreshFailed
+        ? tr("立即刷新当前文档（上次刷新失败）")
+        : (m_refreshPending
+            ? tr("立即刷新当前文档（当前内容待更新）")
+            : tr("立即刷新当前文档"));
+    m_refreshButton->setIcon(PreviewUi::icon(PreviewUi::Symbol::Refresh, m_refreshButton, badge));
+    m_refreshButton->setToolTip(tip);
+    m_refreshButton->setAccessibleName(tip);
+}
+
+void MarkdownPreviewDock::updateZoomIndicator()
+{
+    if (!m_zoomButton) {
+        return;
+    }
+    const int percent = qMax(1, qRound(m_zoom * 100.0));
+    m_zoomButton->setText(QStringLiteral("%1%").arg(percent));
+    m_zoomButton->setToolTip(percent == 100
+        ? tr("当前预览缩放 100%（使用 Ctrl+滚轮 或 Ctrl++/Ctrl+- 调整）")
+        : tr("当前预览缩放 %1%（点击或按 Ctrl+0 恢复 100%）").arg(percent));
+    m_zoomButton->setAccessibleName(tr("预览缩放 %1%").arg(percent));
+    QPalette buttonPalette = palette();
+    if (percent == 100) {
+        QColor muted = buttonPalette.color(QPalette::WindowText);
+        muted.setAlpha(160);
+        buttonPalette.setColor(QPalette::ButtonText, muted);
+        buttonPalette.setColor(QPalette::WindowText, muted);
+    } else {
+        const QColor accent = buttonPalette.color(QPalette::Highlight);
+        buttonPalette.setColor(QPalette::ButtonText, accent);
+        buttonPalette.setColor(QPalette::WindowText, accent);
+    }
+    m_zoomButton->setPalette(buttonPalette);
+}
+
+void MarkdownPreviewDock::updateHoverFeedback(const QString &anchor)
+{
+    if (m_hoveredAnchor == anchor) {
+        return;
+    }
+    m_hoveredAnchor = anchor;
+    if (!m_statusLabel) {
+        return;
+    }
+    if (anchor.isEmpty()) {
+        m_statusLabel->setText(m_savedStatusText);
+        m_statusLabel->setToolTip(m_statusDetails);
+        return;
+    }
+    const QUrl raw(anchor);
+    QString display;
+    if (raw.isRelative() && raw.authority().isEmpty() && raw.path().isEmpty() &&
+        !raw.hasQuery() && !raw.fragment().isEmpty()) {
+        display = tr("页内跳转：#%1").arg(raw.fragment());
+    } else {
+        const QUrl resolved = raw.isRelative()
+            ? baseUrlForFile(m_currentFilePath).resolved(raw) : raw;
+        display = resolved.toDisplayString();
+    }
+    m_statusLabel->setText(tr("链接：%1").arg(display));
+    m_statusLabel->setToolTip(display);
 }
 
 void MarkdownPreviewDock::updateChrome()
@@ -780,6 +1103,15 @@ void MarkdownPreviewDock::updateChrome()
         chrome->setPalette(palette());
         chrome->setStyleSheet(chromeStyle);
     }
+    if (m_documentLabel) {
+        QPalette docPalette = palette();
+        QColor muted = docPalette.color(QPalette::WindowText);
+        muted.setAlpha(175);
+        docPalette.setColor(QPalette::WindowText, muted);
+        m_documentLabel->setPalette(docPalette);
+    }
+    updateRefreshIndicator();
+    updateZoomIndicator();
 }
 
 void MarkdownPreviewDock::resizeEvent(QResizeEvent *event)
@@ -855,11 +1187,13 @@ void MarkdownPreviewDock::setReadingFont(const QFont &font, qreal zoom)
         return;
     }
     if (m_bodyFont == font && m_zoom == zoom) {
+        updateZoomIndicator();
         return;
     }
     m_bodyFont = font;
     m_codeFontFamily = markdownCodeFontFamily(font.family());
     m_zoom = zoom;
+    updateZoomIndicator();
     ++m_styleRevision;
     refreshDocumentStyle(m_previewEditor.data(), m_previewContentVersion);
 }
@@ -868,7 +1202,15 @@ void MarkdownPreviewDock::refreshDocumentStyle(QWidget *editor,
                                                quint64 contentVersion)
 {
     if (hasDisplayedPreviewFor(editor, contentVersion) && m_nativeTextEdit) {
-        restyleNativePreview(barRatio(m_nativeTextEdit->verticalScrollBar()));
+        const bool keepPreserved = m_hasPreservedScrollRatio &&
+            m_preservedScrollEditor == editor &&
+            m_preservedScrollVersion == contentVersion &&
+            m_preservedStyleGeneration == m_styleUpdateGeneration &&
+            m_preservedInteractionGeneration == m_scrollInteractionGeneration;
+        const double ratio = keepPreserved
+            ? m_preservedScrollRatio
+            : barRatio(m_nativeTextEdit->verticalScrollBar());
+        restyleNativePreview(ratio);
     }
 }
 
@@ -920,6 +1262,9 @@ bool MarkdownPreviewDock::applyDocumentStyle(QTextEdit *textEdit)
         return false;
     }
     QFont bodyFont = m_bodyFont;
+    if (m_useSansFont) {
+        bodyFont.setFamily(sansReadingFontFamily());
+    }
     bodyFont.setPointSizeF(m_bodyFont.pointSizeF() * m_zoom);
     textEdit->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     const QPalette colors = palette();
@@ -930,13 +1275,37 @@ bool MarkdownPreviewDock::applyDocumentStyle(QTextEdit *textEdit)
     auto rootFormat = document->rootFrame()->frameFormat();
     if (rootFormat.hasProperty(CodeBlockTools::RootOriginalMargin) &&
         !document->begin().blockFormat().hasProperty(CodeBlockTools::HeaderOriginalMargin)) {
-        rootFormat.setTopMargin(rootFormat.property(CodeBlockTools::RootOriginalMargin).toDouble());
+        rootFormat.setTopMargin(kDefaultDocumentMargin);
         rootFormat.clearProperty(CodeBlockTools::RootOriginalMargin);
         document->rootFrame()->setFrameFormat(rootFormat);
     }
+    if (!qFuzzyCompare(document->documentMargin(), kDefaultDocumentMargin)) {
+        const bool hadRootHeader = rootFormat.hasProperty(CodeBlockTools::RootOriginalMargin);
+        document->setDocumentMargin(kDefaultDocumentMargin);
+        rootFormat = document->rootFrame()->frameFormat();
+        if (hadRootHeader) {
+            rootFormat.setProperty(CodeBlockTools::RootOriginalMargin, kDefaultDocumentMargin);
+            rootFormat.setTopMargin(kDefaultDocumentMargin + CodeBlockTools::HeaderHeight);
+            document->rootFrame()->setFrameFormat(rootFormat);
+        }
+    }
+    const int viewportWidth = textEdit->isVisible() ? textEdit->viewport()->width() : 0;
+    qreal horizontalMargin = kDefaultDocumentMargin;
+    if (m_limitReadingWidth && viewportWidth > kReadingWidthViewportThreshold) {
+        horizontalMargin = qMax<qreal>(kDefaultDocumentMargin,
+            static_cast<qreal>(qFloor((static_cast<qreal>(viewportWidth) - kMaxReadingWidth) / 2.0)));
+    }
+    const bool hasImages = document->property(kHasImagesProperty).toBool();
+    const bool rootHorizontalMatch = qFuzzyCompare(rootFormat.leftMargin(), horizontalMargin) &&
+        qFuzzyCompare(rootFormat.rightMargin(), horizontalMargin);
+    const bool imageWidthMatch = !hasImages ||
+        document->property(kImageViewportWidthProperty).toInt() == viewportWidth;
     if (textEdit->palette() == colors &&
         textEdit->font().pointSizeF() == bodyFont.pointSizeF() &&
+        textEdit->font().family() == bodyFont.family() &&
         document->defaultFont() == bodyFont &&
+        rootHorizontalMatch &&
+        imageWidthMatch &&
         document->property(kStyleRevision).toULongLong() == m_styleRevision &&
         document->property(kDocumentRevision).toInt() == document->revision()) {
         return false;
@@ -952,40 +1321,85 @@ bool MarkdownPreviewDock::applyDocumentStyle(QTextEdit *textEdit)
     edit.beginEditBlock();
     // QTextEdit's native zoom starts from QWidget::font(), not the document
     // default. Keep both at the displayed size, including after a zoom reset.
-    if (textEdit->font().pointSizeF() != bodyFont.pointSizeF()) {
+    if (textEdit->font().pointSizeF() != bodyFont.pointSizeF() ||
+        textEdit->font().family() != bodyFont.family()) {
         textEdit->setFont(bodyFont);
     }
     document->setDefaultFont(bodyFont);
     document->setDefaultStyleSheet(loadStyleSheet());
+    if (!rootHorizontalMatch) {
+        rootFormat = document->rootFrame()->frameFormat();
+        rootFormat.setLeftMargin(horizontalMargin);
+        rootFormat.setRightMargin(horizontalMargin);
+        document->rootFrame()->setFrameFormat(rootFormat);
+    }
+    bool foundImage = false;
+    const QColor quoteBackground = blendedColor(
+        colors.color(QPalette::AlternateBase), colors.color(QPalette::Base), 0.55);
+    const QColor quoteForeground = blendedColor(
+        colors.color(QPalette::Text), colors.color(QPalette::Base), 0.80);
     for (QTextBlock block = document->begin(); block.isValid(); block = block.next()) {
         QTextBlockFormat blockFormat = block.blockFormat();
         const int headingLevel = blockFormat.headingLevel();
         const int quoteLevel = blockFormat.property(QTextFormat::BlockQuoteLevel).toInt();
-        const bool codeBlock = blockFormat.hasProperty(QTextFormat::BlockCodeFence) ||
-            blockFormat.hasProperty(QTextFormat::BlockCodeLanguage);
+        const bool codeBlock = isCodeBlockFormat(blockFormat);
         const qreal points = bodyFont.pointSizeF() * headingRatio(headingLevel);
         if (headingLevel > 0) {
-            blockFormat.setTopMargin(12.0);
+            blockFormat.setTopMargin(headingLevel == 1 ? 16.0 : (headingLevel == 2 ? 14.0 : 11.0));
             blockFormat.setBottomMargin(6.0);
         }
         if (quoteLevel > 0) {
-            blockFormat.setLeftMargin(12.0 * quoteLevel);
-            blockFormat.setBackground(colors.brush(QPalette::AlternateBase));
+            blockFormat.setLeftMargin(14.0 * quoteLevel);
+            blockFormat.setTopMargin(4.0);
+            blockFormat.setBottomMargin(4.0);
+            blockFormat.setBackground(QBrush(quoteBackground));
         }
         if (headingLevel > 0) {
             // Recompute from semantic levels, so refresh/theme/zoom never
             // accumulate indentation. Keep the surrounding quote's margin.
-            blockFormat.setLeftMargin(12.0 * qMax(0, quoteLevel) +
-                12.0 * (headingLevel - 1) * m_zoom);
+            blockFormat.setLeftMargin(14.0 * qMax(0, quoteLevel) +
+                (m_headingIndent ? 12.0 * (headingLevel - 1) * m_zoom : 0.0));
         }
         if (codeBlock) {
+            const QTextBlock prev = block.previous();
+            const QTextBlock next = block.next();
+            const bool start = !sameCodeRun(prev, block);
+            const bool end = !sameCodeRun(block, next);
+            const bool terminal = blockFormat.hasProperty(CodeBlockTools::TerminalPaddingProperty) ||
+                (end && !start && block.text().isEmpty());
             blockFormat.setNonBreakableLines(!m_wrapCode);
             blockFormat.setBackground(colors.brush(QPalette::AlternateBase));
             blockFormat.setLeftMargin(10.0);
             blockFormat.setRightMargin(10.0);
-            blockFormat.setTopMargin(6.0 + (blockFormat.hasProperty(CodeBlockTools::HeaderOriginalMargin)
-                ? CodeBlockTools::HeaderHeight : 0));
-            blockFormat.setBottomMargin(6.0);
+            if (start) {
+                const bool hasHeader = blockFormat.hasProperty(CodeBlockTools::HeaderOriginalMargin);
+                if (hasHeader) {
+                    blockFormat.setProperty(CodeBlockTools::HeaderOriginalMargin, 6.0);
+                }
+                blockFormat.setTopMargin(6.0 + (hasHeader ? CodeBlockTools::HeaderHeight : 0.0));
+            } else {
+                blockFormat.setTopMargin(0.0);
+            }
+            blockFormat.setBottomMargin(end ? 6.0 : 0.0);
+            if (terminal) {
+                blockFormat.setLineHeight(4.0, QTextBlockFormat::FixedHeight);
+                blockFormat.setProperty(CodeBlockTools::TerminalPaddingProperty, true);
+            } else if (blockFormat.hasProperty(CodeBlockTools::TerminalPaddingProperty) ||
+                       blockFormat.lineHeightType() != QTextBlockFormat::SingleHeight) {
+                blockFormat.clearProperty(CodeBlockTools::TerminalPaddingProperty);
+                blockFormat.clearProperty(QTextFormat::LineHeight);
+                blockFormat.clearProperty(QTextFormat::LineHeightType);
+            }
+        } else if (headingLevel == 0) {
+            if (m_relaxedLineHeight) {
+                blockFormat.setLineHeight(140.0, QTextBlockFormat::ProportionalHeight);
+            } else if (blockFormat.lineHeightType() != QTextBlockFormat::SingleHeight) {
+                blockFormat.clearProperty(QTextFormat::LineHeight);
+                blockFormat.clearProperty(QTextFormat::LineHeightType);
+            }
+        } else if (blockFormat.lineHeightType() != QTextBlockFormat::SingleHeight) {
+            blockFormat.clearProperty(QTextFormat::LineHeight);
+            blockFormat.clearProperty(QTextFormat::LineHeightType);
         }
         QTextCursor blockCursor(block);
         if (block.blockFormat() != blockFormat) {
@@ -1012,7 +1426,8 @@ bool MarkdownPreviewDock::applyDocumentStyle(QTextEdit *textEdit)
             format.clearProperty(QTextFormat::FontSizeAdjustment);
             format.clearProperty(QTextFormat::FontPixelSize);
             format.setFontPointSize(points);
-            format.setForeground(colors.brush(QPalette::Text));
+            format.setForeground(quoteLevel > 0 && !code
+                ? QBrush(quoteForeground) : colors.brush(QPalette::Text));
             if (headingLevel > 0) {
                 format.setFontWeight(QFont::Bold);
             }
@@ -1041,6 +1456,46 @@ bool MarkdownPreviewDock::applyDocumentStyle(QTextEdit *textEdit)
             if (!fragment.isValid()) {
                 continue;
             }
+            if (fragment.charFormat().isImageFormat()) {
+                foundImage = true;
+                QTextImageFormat imageFormat = fragment.charFormat().toImageFormat();
+                if (!imageFormat.hasProperty(CodeBlockTools::ImageOriginalWidthProperty)) {
+                    imageFormat.setProperty(CodeBlockTools::ImageOriginalWidthProperty,
+                        imageFormat.hasProperty(QTextFormat::ImageWidth) ? imageFormat.width() : 0.0);
+                    imageFormat.setProperty(CodeBlockTools::ImageOriginalHeightProperty,
+                        imageFormat.hasProperty(QTextFormat::ImageHeight) ? imageFormat.height() : 0.0);
+                }
+                const qreal origW = imageFormat.property(CodeBlockTools::ImageOriginalWidthProperty).toDouble();
+                const qreal origH = imageFormat.property(CodeBlockTools::ImageOriginalHeightProperty).toDouble();
+                const QSizeF natural = imageNaturalSize(document, imageFormat);
+                const qreal baseW = origW > 0.0 ? origW : natural.width();
+                const qreal baseH = origH > 0.0 ? origH
+                    : (natural.width() > 0.0 && origW > 0.0
+                        ? natural.height() * (origW / natural.width()) : natural.height());
+                const qreal availWidth = viewportWidth >= 200
+                    ? qMax(120.0, static_cast<qreal>(viewportWidth) - 2.0 * horizontalMargin - 16.0 -
+                                      blockFormat.leftMargin() - blockFormat.rightMargin())
+                    : 0.0;
+                if (availWidth > 0.0 && baseW > availWidth && baseH > 0.0) {
+                    imageFormat.setWidth(availWidth);
+                    imageFormat.setHeight(qRound(baseH * (availWidth / baseW)));
+                } else {
+                    if (origW > 0.0) {
+                        imageFormat.setWidth(origW);
+                    } else {
+                        imageFormat.clearProperty(QTextFormat::ImageWidth);
+                    }
+                    if (origH > 0.0) {
+                        imageFormat.setHeight(origH);
+                    } else {
+                        imageFormat.clearProperty(QTextFormat::ImageHeight);
+                    }
+                }
+                if (imageFormat != fragment.charFormat()) {
+                    fragmentStyles.append({fragment.position(), fragment.length(), imageFormat});
+                }
+                continue;
+            }
             const QTextCharFormat format = styledFormat(fragment.charFormat());
             if (format != fragment.charFormat()) {
                 fragmentStyles.append({fragment.position(), fragment.length(), format});
@@ -1059,8 +1514,48 @@ bool MarkdownPreviewDock::applyDocumentStyle(QTextEdit *textEdit)
     edit.endEditBlock();
     document->setProperty(kStyleRevision, QVariant::fromValue(m_styleRevision));
     document->setProperty(kDocumentRevision, document->revision());
+    document->setProperty(kHasImagesProperty, foundImage);
+    document->setProperty(kImageViewportWidthProperty, viewportWidth);
     textEdit->viewport()->update();
     return true;
+}
+
+bool MarkdownPreviewDock::adjustNativeZoom(int steps)
+{
+    if (!m_nativeTextEdit || !m_nativeTextEdit->isReadOnly() || steps == 0) {
+        return false;
+    }
+    const double ratio = barRatio(m_nativeTextEdit->verticalScrollBar());
+    if (steps > 0) {
+        m_nativeTextEdit->zoomIn(steps);
+    } else {
+        m_nativeTextEdit->zoomOut(-steps);
+    }
+    const qreal points = m_nativeTextEdit->document()->defaultFont().pointSizeF();
+    const qreal zoom = points / m_bodyFont.pointSizeF();
+    if (qIsFinite(zoom) && zoom > 0.0 && qIsFinite(points * 2.0) && m_zoom != zoom) {
+        m_zoom = zoom;
+        updateZoomIndicator();
+        ++m_styleRevision;
+        emit nativeZoomChanged(zoom);
+        restyleNativePreview(ratio);
+        return true;
+    }
+    return false;
+}
+
+void MarkdownPreviewDock::resetNativeZoom()
+{
+    if (m_zoom != 1.0) {
+        const double ratio = m_nativeTextEdit ? barRatio(m_nativeTextEdit->verticalScrollBar()) : 0.0;
+        m_zoom = 1.0;
+        updateZoomIndicator();
+        ++m_styleRevision;
+        if (m_nativeTextEdit) {
+            restyleNativePreview(ratio);
+        }
+    }
+    emit zoomResetRequested();
 }
 
 bool MarkdownPreviewDock::handleNativeWheel(QObject *watched, QEvent *event)
@@ -1093,6 +1588,7 @@ bool MarkdownPreviewDock::handleNativeWheel(QObject *watched, QEvent *event)
     const qreal zoom = points / m_bodyFont.pointSizeF();
     if (qIsFinite(zoom) && zoom > 0.0 && qIsFinite(points * 2.0) && m_zoom != zoom) {
         m_zoom = zoom;
+        updateZoomIndicator();
         ++m_styleRevision;
         emit nativeZoomChanged(zoom);
         restyleNativePreview(ratio);
@@ -1342,6 +1838,12 @@ bool MarkdownPreviewDock::eventFilter(QObject *watched, QEvent *event)
     }
     if (event && m_nativeTextEdit && watched == m_nativeTextEdit->viewport() &&
         event->type() == QEvent::Resize) {
+        if (m_nativeTextEdit->document() &&
+            (m_nativeTextEdit->document()->property(kHasImagesProperty).toBool() ||
+             m_limitReadingWidth) &&
+            m_resizeStyleTimer) {
+            m_resizeStyleTimer->start();
+        }
         m_layoutSyncTimer->start();
         m_headingTimer->start();
     }
@@ -1361,6 +1863,26 @@ bool MarkdownPreviewDock::eventFilter(QObject *watched, QEvent *event)
          event->type() == QEvent::Wheel || event->type() == QEvent::KeyPress)) {
         cancelPreservedScroll();
     }
+    if (event && m_nativeTextEdit &&
+        (watched == m_nativeTextEdit || watched == m_nativeTextEdit->viewport()) &&
+        event->type() == QEvent::KeyPress) {
+        auto *keyEvent = static_cast<QKeyEvent *>(event);
+        if ((keyEvent->modifiers() & Qt::ControlModifier) &&
+            !(keyEvent->modifiers() & Qt::AltModifier)) {
+            if (keyEvent->key() == Qt::Key_Plus || keyEvent->key() == Qt::Key_Equal) {
+                adjustNativeZoom(1);
+                return true;
+            }
+            if (keyEvent->key() == Qt::Key_Minus) {
+                adjustNativeZoom(-1);
+                return true;
+            }
+            if (keyEvent->key() == Qt::Key_0) {
+                resetNativeZoom();
+                return true;
+            }
+        }
+    }
     if (event && handleNativeWheel(watched, event)) {
         return true;
     }
@@ -1368,7 +1890,18 @@ bool MarkdownPreviewDock::eventFilter(QObject *watched, QEvent *event)
         return QDockWidget::eventFilter(watched, event);
     }
 
-    if (event->type() == QEvent::MouseButtonPress) {
+    if (event->type() == QEvent::Leave) {
+        m_nativeTextEdit->viewport()->unsetCursor();
+        updateHoverFeedback(QString());
+    } else if (event->type() == QEvent::MouseMove) {
+        auto *mouseEvent = static_cast<QMouseEvent *>(event);
+        if (mouseEvent->buttons() == Qt::NoButton) {
+            const QString anchor = m_nativeTextEdit->anchorAt(mouseEvent->pos());
+            m_nativeTextEdit->viewport()->setCursor(
+                anchor.isEmpty() ? Qt::IBeamCursor : Qt::PointingHandCursor);
+            updateHoverFeedback(anchor);
+        }
+    } else if (event->type() == QEvent::MouseButtonPress) {
         auto *mouseEvent = static_cast<QMouseEvent *>(event);
         m_pressedLink = QUrl();
         if (mouseEvent->button() == Qt::LeftButton &&
@@ -1443,6 +1976,9 @@ void MarkdownPreviewDock::showLinkFailure(const QUrl &url,
         m_feedbackLabel->setText(tr("链接未打开：%1").arg(reason));
         m_feedbackLabel->setToolTip(url.toDisplayString());
         m_feedbackLabel->show();
+        if (m_feedbackTimer) {
+            m_feedbackTimer->start();
+        }
     }
 }
 
@@ -1658,6 +2194,9 @@ void MarkdownPreviewDock::setOutlineOnRight(bool right)
     }
     preserveLayoutTarget();
     m_outlineOnRight = right;
+    if (!ReadingSettings::setOutlineOnRight(right)) {
+        setNavigationFeedback(tr("大纲位置已切换，但无法保存偏好。"));
+    }
     m_outlinePositionMenu->setTitle(right ? tr("大纲位置：右侧(&P)") : tr("大纲位置：左侧(&P)"));
     m_splitter->insertWidget(right ? 1 : 0, m_outline);
     m_splitter->setStretchFactor(right ? 0 : 1, 1);
@@ -1674,6 +2213,13 @@ void MarkdownPreviewDock::setNavigationFeedback(const QString &message)
     m_feedbackLabel->setText(message);
     m_feedbackLabel->setToolTip(message);
     m_feedbackLabel->setVisible(!message.isEmpty());
+    if (m_feedbackTimer) {
+        if (message.isEmpty()) {
+            m_feedbackTimer->stop();
+        } else {
+            m_feedbackTimer->start();
+        }
+    }
 }
 
 void MarkdownPreviewDock::openSearch()

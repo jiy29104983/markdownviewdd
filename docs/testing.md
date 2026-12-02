@@ -395,3 +395,24 @@ LF／CRLF／CR。另覆盖键盘、上下文菜单、剪贴板失败与重入、
 | Windows Release 编译 | blocked | 本地无 Windows 工具链，另查对应提交的云端结果 |
 | Artifact 校验 | not run | 本地未生成 Windows 产物，另查云端产物 |
 | 真实宿主测试 | not verified | 未在真实 notepad-- 中加载本轮产物 |
+
+## 界面排版与功能稳定性全面优化回归（2026-12-02）
+
+为 `ReadingSettings` 持久化、无衬线/标题左对齐/宽松行高/限宽排版、视口大图缩放与无损导出、链接悬停预览、工具栏角标与大纲快捷键、搜索响应式排版与 `F3`/选区带入、大纲过滤/展开/单击去重、代码块页头视觉连续性与常见安全 HTML 容忍、以及百万字符未保存缓冲区保护增补自动化回归用例（并在所有持久化配置相关测试类通过 `init()` 注入临时 `UserScope` 隔离路径，确保测试不污染宿主用户配置）：
+
+- `markdownview_lifecycle_tests`：新增 `oversizedLocalImageScalesToViewportAndExportsOriginal`、`linkHoverShowsTargetAndUpdatesCursor`、`zoomControlsAndKeyboardShortcuts`、`readingPreferencesAndTypographyOptions`；同步适配窄面板按钮断言（排除 `QLineEdit` 内部清除按钮）。
+- `markdownview_document_identity_tests`：新增 `persistedPreferencesRestoreAcrossFixtures`、`unsavedLargeBufferTriggersProtection`（含工具栏设置菜单 `NddMarkdownDockExportHtml` 可用状态验证）。
+- `markdownview_font_tests`：更新 `headingIndentationSurvivesRestyling` 先验证默认标题与正文左对齐，再验证启用 `NddMarkdownHeadingIndent` 后多级缩进在主题/缩放/刷新/导出中的不变量及关闭恢复。
+- `markdownview_outline_tests`：新增 `mappingEdgeCases(safe-single-line-html)` 与 `outlineToolbarFilterExpandAndSingleClick`。
+- `markdownview_search_tests`：新增 `responsiveLayoutF3AndSelectionPrefill`。
+- `markdownview_code_tests`：新增 `codeBlockMarginsAndSafeHtmlTolerance`。
+
+本轮本地验证（Linux x86_64、Qt 5.15.13、GCC 13.3.0，Release）：
+
+| 验证层 | 状态 | 结果与边界 |
+| --- | --- | --- |
+| 静态检查 | passed | `-Wall -Wextra -Wpedantic -Werror` 零警告全目标与测试编译；`git diff --check` 无空白错误 |
+| 自动化测试 | passed | 全部 8 组 CTest 全通过（`build/local-candidate`，43.48 秒）；`QT_SCALE_FACTOR=1.5` 缩放校验通过（419 ms）；验证测试未写入 `~/.config/markdownviewdd`；`tests/benchmark` 构建通过；`tests/release_publish_test.sh` 通过 |
+| Linux Release 编译 | passed | `libmarkdownviewdd.so` 及全部 8 个测试目标构建成功 |
+| GitHub Windows Release 流水线 | pending | 推送后追踪对应提交云端流水线结果（不以本地通过替代） |
+| 真实宿主测试 | not verified | 当前在 Linux 环境开发，尚未在真实 Windows notepad-- 中加载验证 |

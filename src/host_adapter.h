@@ -38,6 +38,10 @@ public:
     {
         return {QString(), QStringLiteral("宿主未提供源码读取能力。"), false};
     }
+    virtual qint64 sourceCharacterCount(QWidget *) const
+    {
+        return -1;
+    }
     virtual SourceNavigationResult navigateSource(QWidget *, int, int,
         const std::function<bool()> &)
     {

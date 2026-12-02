@@ -5,6 +5,8 @@
 #include <QWidget>
 
 class QLabel;
+class QLineEdit;
+class QToolButton;
 class QTreeWidget;
 class QTreeWidgetItem;
 
@@ -23,16 +25,27 @@ public:
 signals:
     void headingActivated(const HeadingRecord &heading);
 
+protected:
+    void changeEvent(QEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
 private:
     void saveExpansion();
     void updateMarker();
+    void applyFilter();
+    void toggleExpandCollapse();
+    void updateExpandButtonIcon();
 
     QTreeWidget *m_tree = nullptr;
     QLabel *m_state = nullptr;
+    QLineEdit *m_filterEdit = nullptr;
+    QToolButton *m_expandButton = nullptr;
+    QToolButton *m_filterButton = nullptr;
     QVector<HeadingRecord> m_headings;
     QVector<QTreeWidgetItem *> m_items;
     QVector<QString> m_expansionKeys;
     QPointer<QWidget> m_editor;
     int m_currentHeading = -1;
+    bool m_suppressNextActivate = false;
     QHash<QWidget *, QHash<QString, bool>> m_expansion;
 };

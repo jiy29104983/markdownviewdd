@@ -69,11 +69,28 @@ QVector<Candidate> sourceBlocks(const QString &source, bool *supported)
     static const QRegularExpression quote(QStringLiteral("^ {0,3}>[ \\t]?"));
     static const QRegularExpression list(QStringLiteral("^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ ]{1,4}"));
     static const QRegularExpression fence(QStringLiteral("^( {0,3})(`{3,}|~{3,})(.*)$"));
+    static const QRegularExpression autolink(QStringLiteral(
+        "^<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\\x00-\\x20<>]*|"
+        "[A-Za-z0-9][A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]*@"
+        "[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)>"));
+    static const QRegularExpression singleLineComment(QStringLiteral(
+        "^<!--(?:(?!-->).)*-->$"));
+    static const QRegularExpression rawHtmlOpen(QStringLiteral(
+        "^<(script|style|textarea)(?:[ \\t>/]|$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression safeSingleLineHtml(QStringLiteral(
+        "^<(?:(?:br|hr|img|wbr|input|meta|link)\\b[^>]*>|"
+        "(?:[A-Za-z][A-Za-z0-9-]*)\\b[^>]*/>|"
+        "/?(?:details|summary|p|div|center|blockquote|table|thead|tbody|tr|th|td|ul|ol|li|h[1-6])\\b[^>]*>|"
+        "(?:[A-Za-z][A-Za-z0-9-]*)\\b[^>]*>.*</\\s*[A-Za-z][A-Za-z0-9-]*\\s*>)$"),
+        QRegularExpression::CaseInsensitiveOption);
     QVector<Candidate> result;
     Candidate active;
     bool fenced = false;
     bool indented = false;
     bool paragraph = false;
+    bool inHtmlComment = false;
+    QString rawHtmlTag;
     int fenceLength = 0;
     int fenceIndent = 0;
     int quoteDepth = 0;
@@ -166,6 +183,21 @@ QVector<Candidate> sourceBlocks(const QString &source, bool *supported)
             pendingBlank.clear();
             pendingDisplayBlank.clear();
         }
+        if (inHtmlComment) {
+            if (line.contains(QStringLiteral("-->"))) {
+                inHtmlComment = false;
+            }
+            paragraph = false;
+            continue;
+        }
+        if (!rawHtmlTag.isEmpty()) {
+            if (line.contains(QStringLiteral("</") + rawHtmlTag + QLatin1Char('>'),
+                              Qt::CaseInsensitive)) {
+                rawHtmlTag.clear();
+            }
+            paragraph = false;
+            continue;
+        }
         const auto match = fence.match(content);
         if (match.hasMatch() && !(match.captured(2).startsWith(QLatin1Char('`')) &&
                                   match.captured(3).contains(QLatin1Char('`')))) {
@@ -188,13 +220,34 @@ QVector<Candidate> sourceBlocks(const QString &source, bool *supported)
             pendingBlank.clear();
             pendingDisplayBlank.clear();
         } else {
-            // HTML block interpretation and unusual list/tab containers are not
-            // guessed: matching displayed text alone would not prove identity.
-            if (content.trimmed().startsWith(QLatin1Char('<')))
-                *supported = false;
-            paragraph = !content.trimmed().isEmpty();
+            const QString trimmed = content.trimmed();
+            if (trimmed.startsWith(QLatin1Char('<')) && !autolink.match(trimmed).hasMatch()) {
+                if (trimmed.startsWith(QStringLiteral("<!--"))) {
+                    if (!singleLineComment.match(trimmed).hasMatch()) {
+                        inHtmlComment = true;
+                    }
+                    paragraph = false;
+                    continue;
+                }
+                const auto rawMatch = rawHtmlOpen.match(trimmed);
+                if (rawMatch.hasMatch()) {
+                    const QString tag = rawMatch.captured(1);
+                    if (!trimmed.contains(QStringLiteral("</") + tag + QLatin1Char('>'),
+                                          Qt::CaseInsensitive)) {
+                        rawHtmlTag = tag;
+                    }
+                    paragraph = false;
+                    continue;
+                }
+                if (!safeSingleLineHtml.match(trimmed).hasMatch()) {
+                    *supported = false;
+                }
+            }
+            paragraph = !trimmed.isEmpty();
         }
     }
+    if (inHtmlComment || !rawHtmlTag.isEmpty())
+        *supported = false;
     if (fenced || indented)
         result.append(active);
     return result;

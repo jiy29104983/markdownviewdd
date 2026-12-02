@@ -144,6 +144,7 @@ class CodeBlockTest final : public QObject
 {
     Q_OBJECT
 private slots:
+    void init();
     void extraction_data();
     void extraction();
     void uncertainMapping();
@@ -157,7 +158,18 @@ private slots:
     void screenshots();
     void attachedButtonsFollowLayout();
     void attachedButtonsVirtualized();
+    void codeBlockMarginsAndSafeHtmlTolerance();
+
+private:
+    std::unique_ptr<QTemporaryDir> m_settingsDir;
 };
+
+void CodeBlockTest::init()
+{
+    m_settingsDir.reset(new QTemporaryDir);
+    QVERIFY(m_settingsDir->isValid());
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settingsDir->path());
+}
 
 void CodeBlockTest::extraction_data()
 {
@@ -537,6 +549,41 @@ void CodeBlockTest::attachedButtonsVirtualized()
     QCOMPARE(copied, QStringLiteral("line 99\n"));
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QVERIFY(f.preview()->findChildren<QToolButton *>(QStringLiteral("NddMarkdownCopyCode")).size() < 12);
+}
+
+void CodeBlockTest::codeBlockMarginsAndSafeHtmlTolerance()
+{
+    const QString source = QStringLiteral(
+        "<https://example.org>\n\n"
+        "<br>\n\n"
+        "<!-- single line comment -->\n\n"
+        "<details><summary>Info</summary></details>\n\n"
+        "<!--\n```\nignored fence in comment\n```\n-->\n\n"
+        "```cpp\nline1();\nline2();\nline3();\n```\n");
+    Fixture f(source);
+    auto *code = tools(f);
+    QCOMPARE(code->records().size(), 1);
+    QVERIFY(code->records().first().reliable);
+    QCOMPARE(code->records().first().text,
+             QStringLiteral("line1();\nline2();\nline3();\n"));
+
+    QTextDocument *doc = f.preview()->document();
+    const QTextBlock b1 = doc->findBlock(code->records().first().position);
+    const QTextBlock b2 = b1.next();
+    const QTextBlock b3 = b2.next();
+    const QTextBlock b4 = b3.next();
+    QVERIFY(b1.isValid() && b2.isValid() && b3.isValid() && b4.isValid());
+    QCOMPARE(b1.blockFormat().bottomMargin(), 0.0);
+    QCOMPARE(b2.blockFormat().topMargin(), 0.0);
+    QCOMPARE(b2.blockFormat().bottomMargin(), 0.0);
+    QCOMPARE(b3.blockFormat().topMargin(), 0.0);
+    QCOMPARE(b3.blockFormat().bottomMargin(), 0.0);
+    QVERIFY(b4.text().isEmpty());
+    QVERIFY(b4.blockFormat().hasProperty(CodeBlockTools::TerminalPaddingProperty));
+    QCOMPARE(b4.blockFormat().bottomMargin(), 6.0);
+
+    const QString exported = CodeBlockTools::htmlForExport(doc);
+    QVERIFY(!exported.contains(QStringLiteral("line-height:4px")));
 }
 
 void CodeBlockTest::screenshots()

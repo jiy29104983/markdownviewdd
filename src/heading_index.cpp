@@ -77,6 +77,12 @@ bool mapHeadingSource(QVector<HeadingRecord> *headings, const QString &source)
         "^<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\\x00-\\x20<>]*|"
         "[A-Za-z0-9][A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]*@"
         "[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)>"));
+    static const QRegularExpression singleLineComment(QStringLiteral(
+        "^<!--(?:(?!-->).)*-->$"));
+    static const QRegularExpression safeSingleLineHtml(QStringLiteral(
+        "^<(?:[A-Za-z][A-Za-z0-9-]*\\b[^>]*/>|"
+        "(?:kbd|a|span|sup|sub|u|b|i|em|strong|code|del|ins|mark|small|s)\\b[^>]*>.*</\\s*(?:kbd|a|span|sup|sub|u|b|i|em|strong|code|del|ins|mark|small|s)\\s*>)$"),
+        QRegularExpression::CaseInsensitiveOption);
     QVector<SourceHeading> candidates;
     QChar fenceChar;
     int fenceLength = 0;
@@ -188,10 +194,14 @@ bool mapHeadingSource(QVector<HeadingRecord> *headings, const QString &source)
         } else if (trimmed.startsWith(QLatin1Char('<')) &&
                    !line.startsWith(QStringLiteral("    ")) && !line.startsWith(QLatin1Char('\t')) &&
                    !autolink.match(trimmed).hasMatch()) {
-            // Raw HTML blocks have different closing rules; script/style and
-            // comments can continue across blank lines. Without parsing those
-            // rules, even a matching heading sequence can point into HTML.
-            return false;
+            if (singleLineComment.match(trimmed).hasMatch() ||
+                safeSingleLineHtml.match(trimmed).hasMatch()) {
+                paragraph.clear();
+            } else {
+                // Multi-line raw HTML blocks (script/style/comments/etc.) have
+                // different closing rules; fail closed rather than mis-mapping.
+                return false;
+            }
         } else {
             const auto heading = atx.match(line);
             const auto underline = setext.match(line);

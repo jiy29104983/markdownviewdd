@@ -19,6 +19,7 @@
 #include <QMenu>
 #include <QRegularExpression>
 #include <QScrollBar>
+#include <QSettings>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTextEdit>
@@ -28,6 +29,8 @@
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QtTest>
+
+#include <memory>
 
 class QsciScintilla final : public QAbstractScrollArea
 {
@@ -134,6 +137,7 @@ class PreviewControllerDocumentIdentityTest final : public QObject
     Q_OBJECT
 
 private slots:
+    void init();
     void reorganizedMenuSharesReadingActions();
     void previewScrollCannotMoveNewActiveEditor();
     void manualRefreshUsesCurrentTab();
@@ -169,6 +173,11 @@ private slots:
     void destroyedSnapshotClearsStatusWithoutManualRender();
     void renderTabSwitchAndModeChangeDiscardObsoleteResult();
     void automaticFirstOpenRetainsExistingLargeFilePolicy();
+    void persistedPreferencesRestoreAcrossFixtures();
+    void unsavedLargeBufferTriggersProtection();
+
+private:
+    std::unique_ptr<QTemporaryDir> m_settingsDir;
 };
 
 class TestHostAdapter final : public HostAdapter
@@ -240,6 +249,7 @@ public:
     bool disconnectImmediateRefresh(QWidget *, bool) override { return false; }
     bool previewIsCurrent(QWidget *) const override { return m_current; }
     void setPreviewCurrent(QWidget *, bool current) override { m_current = current; }
+    qint64 sourceCharacterCount(QWidget *) const override { return simulatedCharCount; }
     bool releasePreview(QWidget *, QString *) override
     {
         if (m_preview) {
@@ -255,6 +265,7 @@ public:
     bool failEnsure = false;
     bool failRefresh = false;
     bool mutateOnFailure = false;
+    qint64 simulatedCharCount = -1;
     std::function<void()> onRefresh;
 
 private:
@@ -1451,6 +1462,73 @@ void PreviewControllerDocumentIdentityTest::automaticFirstOpenRetainsExistingLar
     QTRY_COMPARE_WITH_TIMEOUT(editor->renderCount(), 1, 1200);
     QCOMPARE(fixture.controller.previewStatus().state, PreviewState::Ready);
     QVERIFY(fixture.controller.previewStatus().performanceProtected);
+}
+
+void PreviewControllerDocumentIdentityTest::init()
+{
+    m_settingsDir.reset(new QTemporaryDir);
+    QVERIFY(m_settingsDir->isValid());
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settingsDir->path());
+}
+
+void PreviewControllerDocumentIdentityTest::persistedPreferencesRestoreAcrossFixtures()
+{
+    {
+        Fixture first;
+        auto *dock = first.dock();
+        QVERIFY(dock);
+        first.action(QStringLiteral("手动刷新"))->trigger();
+        first.action(QStringLiteral("同步滚动"))->setChecked(false);
+        dock->outlinePositionMenu()->actions().at(1)->trigger();
+        dock->outlineVisibleAction()->setChecked(false);
+        auto *sansAction = dock->findChild<QAction *>(QStringLiteral("NddMarkdownSansReadingFont"));
+        QVERIFY(sansAction);
+        sansAction->setChecked(true);
+        first.window.addDockWidget(Qt::LeftDockWidgetArea, dock);
+        QCoreApplication::processEvents();
+    }
+
+    Fixture second;
+    auto *dock = second.dock();
+    QVERIFY(dock);
+    QCOMPARE(second.controller.previewStatus().mode, RefreshMode::Manual);
+    QVERIFY(!second.action(QStringLiteral("同步滚动"))->isChecked());
+    QVERIFY(dock->outlinePositionMenu()->actions().at(1)->isChecked());
+    QVERIFY(!dock->outlineVisibleAction()->isChecked());
+    auto *sansAction = dock->findChild<QAction *>(QStringLiteral("NddMarkdownSansReadingFont"));
+    QVERIFY(sansAction);
+    QVERIFY(sansAction->isChecked());
+    QCOMPARE(second.window.dockWidgetArea(dock), Qt::LeftDockWidgetArea);
+}
+
+void PreviewControllerDocumentIdentityTest::unsavedLargeBufferTriggersProtection()
+{
+    QMainWindow window;
+    auto *editor = new QTextEdit(&window);
+    window.setCentralWidget(editor);
+    TestHostAdapter adapter(editor);
+    adapter.simulatedCharCount = 1024LL * 1024LL;
+    PreviewController controller(&window, &adapter);
+    auto *dock = window.findChild<MarkdownPreviewDock *>();
+    QVERIFY(dock);
+    auto *dockExportAction = dock->findChild<QAction *>(QStringLiteral("NddMarkdownDockExportHtml"));
+    QVERIFY(dockExportAction);
+    QVERIFY(dockExportAction->isEnabled());
+    window.resize(900, 600);
+    window.show();
+    dock->show();
+    QCoreApplication::processEvents();
+    QTRY_COMPARE_WITH_TIMEOUT(controller.previewStatus().state, PreviewState::Ready, 1200);
+    QVERIFY(controller.previewStatus().performanceProtected);
+    QVERIFY(controller.previewStatus().protectionReason.contains(QStringLiteral("100 万字符")));
+    QCOMPARE(adapter.refreshCount(), 0);
+    editor->setPlainText(QStringLiteral("# Updated"));
+    QCOMPARE(controller.previewStatus().state, PreviewState::Paused);
+    QTest::qWait(350);
+    QCOMPARE(adapter.refreshCount(), 0);
+    QMetaObject::invokeMethod(&controller, "renderNow", Qt::DirectConnection);
+    QCOMPARE(adapter.refreshCount(), 1);
+    QVERIFY(dockExportAction->isEnabled());
 }
 
 QTEST_MAIN(PreviewControllerDocumentIdentityTest)

@@ -20,6 +20,10 @@
 #include <QTabWidget>
 #include <QTextBlock>
 #include <QTextEdit>
+#include <QCheckBox>
+#include <QGridLayout>
+#include <QSettings>
+#include <QTemporaryDir>
 #include <QTextLayout>
 #include <QTimer>
 #include <QToolButton>
@@ -160,6 +164,7 @@ class PreviewSearchTest final : public QObject
 {
     Q_OBJECT
 private slots:
+    void init();
     void matching_data();
     void matching();
     void blockAndFormatBoundaries();
@@ -185,7 +190,11 @@ private slots:
     void resizeUpdatesHighlights();
     void longDocument_data();
     void longDocument();
+    void responsiveLayoutF3AndSelectionPrefill();
     void screenshots();
+
+private:
+    std::unique_ptr<QTemporaryDir> m_settingsDir;
 };
 
 void PreviewSearchTest::matching_data()
@@ -715,6 +724,59 @@ void PreviewSearchTest::screenshots()
         QTest::qWait(100);
         QVERIFY(f.window.grab().save(QDir(directory).filePath(QStringLiteral("req004-search-stale.png"))));
     }
+}
+
+void PreviewSearchTest::init()
+{
+    m_settingsDir.reset(new QTemporaryDir);
+    QVERIFY(m_settingsDir->isValid());
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settingsDir->path());
+}
+
+void PreviewSearchTest::responsiveLayoutF3AndSelectionPrefill()
+{
+    Fixture f(QStringLiteral("alpha target omega target end\n\n") + longText(40));
+    auto *s = f.dock->findChild<PreviewSearch *>();
+    QVERIFY(s);
+
+    f.window.activateWindow();
+    f.preview()->setFocus();
+    QTextCursor cursor = f.preview()->document()->find(QStringLiteral("target"));
+    QVERIFY(!cursor.isNull());
+    f.preview()->setTextCursor(cursor);
+
+    s->openSearch();
+    QVERIFY(s->isOpen());
+    QCOMPARE(query(s)->text(), QStringLiteral("target"));
+    QVERIFY(query(s)->isClearButtonEnabled());
+    QTRY_COMPARE(s->matchCount(), 2);
+    QCOMPARE(s->currentIndex(), 0);
+
+    QTest::keyClick(query(s), Qt::Key_F3);
+    QCOMPARE(s->currentIndex(), 1);
+    QTest::keyClick(f.preview(), Qt::Key_F3, Qt::ShiftModifier);
+    QCOMPARE(s->currentIndex(), 0);
+
+    setQuery(s, QStringLiteral("needle"));
+    QTRY_VERIFY(!s->isSearching());
+    QVERIFY(s->matchCount() >= 40);
+    QVERIFY(!f.preview()->extraSelections().isEmpty());
+
+    f.dock->outlineVisibleAction()->setChecked(false);
+    f.dock->setFloating(true);
+    f.dock->resize(620, 480);
+    QCoreApplication::processEvents();
+    QVERIFY(s->width() >= 460);
+    auto *nextBtn = s->findChild<QToolButton *>(QStringLiteral("NddMarkdownSearchNext"));
+    auto *caseBtn = s->findChild<QCheckBox *>(QStringLiteral("NddMarkdownSearchCase"));
+    QVERIFY(nextBtn);
+    QVERIFY(caseBtn);
+    QVERIFY(qAbs(nextBtn->geometry().center().y() - query(s)->geometry().center().y()) <= 4);
+
+    f.dock->resize(360, 480);
+    QCoreApplication::processEvents();
+    QVERIFY(s->width() < 460);
+    QVERIFY(nextBtn->geometry().top() >= query(s)->geometry().bottom());
 }
 
 int main(int argc, char **argv)

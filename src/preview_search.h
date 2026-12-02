@@ -9,8 +9,10 @@
 #include <QWidget>
 
 class QCheckBox;
+class QGridLayout;
 class QLabel;
 class QLineEdit;
+class QResizeEvent;
 class QTextDocument;
 class QTextEdit;
 class QToolButton;
@@ -43,8 +45,10 @@ signals:
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 
 private:
+    void updateLayoutMode();
     void restart(bool keepAnchor);
     void stop(bool repaint = true);
     void scan(quint64 generation);
@@ -55,12 +59,15 @@ private:
     QString contextAt(int position) const;
     bool usable() const;
 
+    QGridLayout *m_grid = nullptr;
+    bool m_singleRow = false;
     QLineEdit *m_query = nullptr;
     QCheckBox *m_case = nullptr;
     QLabel *m_count = nullptr;
     QLabel *m_message = nullptr;
     QToolButton *m_previous = nullptr;
     QToolButton *m_next = nullptr;
+    QToolButton *m_close = nullptr;
     QPointer<QTextEdit> m_view;
     QPointer<QTextDocument> m_document;
     QPointer<QWidget> m_editor;

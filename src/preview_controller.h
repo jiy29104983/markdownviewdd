@@ -75,6 +75,7 @@ private:
         QVector<HeadingRecord> headings;
         QVector<CodeBlockRecord> codeBlocks;
         QString mappingError;
+        bool sourceExceedsLimit = false;
     };
 
     void beginPreviewOpen();
@@ -88,6 +89,7 @@ private:
     void markPreviewPending();
     void scheduleRender(bool allowInitialRender);
     void scheduleAutomaticRender();
+    void refreshSourceSizePolicy(PreviewCacheEntry *entry);
     void updateLargeDocumentPolicy(qint64 renderDurationMs);
     bool fileExceedsAutomaticRefreshLimit() const;
     bool isPreviewCurrent() const;

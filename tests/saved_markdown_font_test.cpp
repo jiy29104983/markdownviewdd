@@ -189,6 +189,7 @@ class SavedMarkdownFontTest final : public QObject
 {
     Q_OBJECT
 private slots:
+    void init();
     void hostGeneratedFixtures();
     void themeMapping_data();
     void themeMapping();
@@ -221,7 +222,17 @@ private slots:
     void manualContextOpenAndPendingReopenDoNotParse();
     void invalidStyleInputDoesNotMutateDocument();
     void headingIndentationSurvivesRestyling();
+
+private:
+    std::unique_ptr<QTemporaryDir> m_settingsDir;
 };
+
+void SavedMarkdownFontTest::init()
+{
+    m_settingsDir.reset(new QTemporaryDir);
+    QVERIFY(m_settingsDir->isValid());
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settingsDir->path());
+}
 
 void SavedMarkdownFontTest::headingIndentationSurvivesRestyling()
 {
@@ -238,10 +249,23 @@ void SavedMarkdownFontTest::headingIndentationSurvivesRestyling()
         cursor.setPosition(cursor.selectionStart());
         return edit->cursorRect(cursor).left();
     };
+    const int bodyLeft = left(QStringLiteral("Body"));
+    QCOMPARE(left(QStringLiteral("H1")), bodyLeft);
+    for (int level = 2; level <= 6; ++level) {
+        QCOMPARE(left(QStringLiteral("H%1").arg(level)), bodyLeft);
+    }
+    QCOMPARE(left(QStringLiteral("Setext heading")), bodyLeft);
+
+    QAction *indentAction = fixture.dock()->findChild<QAction *>(QStringLiteral("NddMarkdownHeadingIndent"));
+    QVERIFY(indentAction);
+    QVERIFY(!indentAction->isChecked());
+    indentAction->setChecked(true);
+    QCoreApplication::processEvents();
+
     auto check = [&]() {
-        const int bodyLeft = left(QStringLiteral("Body"));
-        QCOMPARE(left(QStringLiteral("H1")), bodyLeft);
-        int previous = bodyLeft;
+        const int currentBodyLeft = left(QStringLiteral("Body"));
+        QCOMPARE(left(QStringLiteral("H1")), currentBodyLeft);
+        int previous = currentBodyLeft;
         for (int level = 2; level <= 6; ++level) {
             const int current = left(QStringLiteral("H%1").arg(level));
             QVERIFY(current > previous);
@@ -275,6 +299,10 @@ void SavedMarkdownFontTest::headingIndentationSurvivesRestyling()
     exported.setHtml(QString::fromUtf8(html));
     QVERIFY(exported.document()->find(QStringLiteral("H6")).blockFormat().leftMargin() >
         exported.document()->find(QStringLiteral("H2")).blockFormat().leftMargin());
+
+    indentAction->setChecked(false);
+    QCoreApplication::processEvents();
+    QCOMPARE(left(QStringLiteral("H6")), bodyLeft);
 }
 
 void SavedMarkdownFontTest::hostGeneratedFixtures()

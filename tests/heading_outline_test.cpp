@@ -8,13 +8,17 @@
 #include <QApplication>
 #include <QDir>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMainWindow>
 #include <QMenu>
 #include <QScrollBar>
+#include <QSettings>
 #include <QSplitter>
 #include <QTabWidget>
+#include <QTemporaryDir>
 #include <QTextBlock>
 #include <QTextEdit>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QtTest>
@@ -162,6 +166,7 @@ class HeadingOutlineTest final : public QObject
 {
     Q_OBJECT
 private slots:
+    void init();
     void sourceMapping_data();
     void sourceMapping();
     void sourceMappingFailsClosed();
@@ -187,7 +192,18 @@ private slots:
     void layoutDoesNotReviveOldSourceTarget();
     void queuedLayoutCannotReplaceUserScroll();
     void fiveHundredHeadings();
+    void outlineToolbarFilterExpandAndSingleClick();
+
+private:
+    std::unique_ptr<QTemporaryDir> m_settingsDir;
 };
+
+void HeadingOutlineTest::init()
+{
+    m_settingsDir.reset(new QTemporaryDir);
+    QVERIFY(m_settingsDir->isValid());
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settingsDir->path());
+}
 
 void HeadingOutlineTest::sourceMapping_data()
 {
@@ -591,6 +607,8 @@ void HeadingOutlineTest::mappingEdgeCases_data()
     QTest::newRow("list-fence-explicit-close") << QStringLiteral("- ```\n  # code\n  ```\n\n# Tail\n") << QVector<int>{4};
     QTest::newRow("empty-atx-before-heading") << QStringLiteral("# ###\n\n# Real heading\n") << QVector<int>{2};
     QTest::newRow("multiline-setext") << QStringLiteral("多行\n标题\n===\n\n# 尾部\n") << QVector<int>{0, 4};
+    QTest::newRow("safe-single-line-html") << QStringLiteral(
+        "<!-- note -->\n\n<hr />\n\n<img src=\"a.png\" width=\"10\" />\n\n<a id=\"top\"></a>\n\n<kbd>Ctrl</kbd>\n\n# SafeHeading\n") << QVector<int>{10};
 }
 
 void HeadingOutlineTest::mappingEdgeCases()
@@ -681,6 +699,41 @@ void HeadingOutlineTest::queuedLayoutCannotReplaceUserScroll()
     bar->setValue(oldPosition);
     QTRY_COMPARE(bar->value(), bar->maximum());
     QTRY_COMPARE(f.outline->currentHeading(), 11);
+}
+
+void HeadingOutlineTest::outlineToolbarFilterExpandAndSingleClick()
+{
+    Fixture f(QStringLiteral("# Parent One\n\n## Child Match\n\nParagraph\n\n# Parent Two\n\n## Other\n\n"));
+    auto *tree = f.tree();
+    QVERIFY(tree);
+    QCOMPARE(tree->topLevelItemCount(), 2);
+
+    auto *childItem = tree->topLevelItem(0)->child(0);
+    const QPoint clickPoint = tree->visualItemRect(childItem).center();
+    QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, clickPoint);
+    QCoreApplication::processEvents();
+    QCOMPARE(f.adapter.navigations, 1);
+
+    auto *expandBtn = f.outline->findChild<QToolButton *>(QStringLiteral("NddMarkdownOutlineExpandToggle"));
+    auto *filterBtn = f.outline->findChild<QToolButton *>(QStringLiteral("NddMarkdownOutlineFilterToggle"));
+    auto *filterEdit = f.outline->findChild<QLineEdit *>(QStringLiteral("NddMarkdownOutlineFilter"));
+    QVERIFY(expandBtn && filterBtn && filterEdit);
+    QVERIFY(tree->topLevelItem(0)->isExpanded());
+    expandBtn->click();
+    QVERIFY(!tree->topLevelItem(0)->isExpanded());
+    expandBtn->click();
+    QVERIFY(tree->topLevelItem(0)->isExpanded());
+
+    filterBtn->click();
+    QVERIFY(filterEdit->isVisible());
+    filterEdit->setText(QStringLiteral("Match"));
+    QVERIFY(!tree->topLevelItem(0)->isHidden());
+    QVERIFY(!tree->topLevelItem(0)->child(0)->isHidden());
+    QVERIFY(tree->topLevelItem(1)->isHidden());
+
+    filterBtn->click();
+    QVERIFY(!filterEdit->isVisible());
+    QVERIFY(!tree->topLevelItem(1)->isHidden());
 }
 
 QTEST_MAIN(HeadingOutlineTest)

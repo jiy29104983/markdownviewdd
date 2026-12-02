@@ -15,13 +15,34 @@
 #include <QPainter>
 #include <QScrollBar>
 #include <QTextBlock>
+#include <QTextFragment>
 #include <QTextFrame>
+#include <QTextImageFormat>
 #include <QTextLayout>
 #include <QToolTip>
 #include <QtMath>
 #include <memory>
 
 namespace {
+class CodeHeaderWidget final : public QWidget
+{
+public:
+    explicit CodeHeaderWidget(QWidget *parent) : QWidget(parent)
+    {
+        setAttribute(Qt::WA_StyledBackground, false);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        const QPalette colors = palette();
+        painter.fillRect(rect(), colors.brush(QPalette::AlternateBase));
+        painter.setPen(QPen(colors.color(QPalette::Midlight), 1.0));
+        painter.drawLine(0, height() - 1, width() - 1, height() - 1);
+    }
+};
+
 class CopyButton final : public QToolButton
 {
 public:
@@ -157,8 +178,24 @@ void CodeBlockTools::setSnapshot(QTextEdit *edit, const QVector<CodeBlockRecord>
         if (!format.hasProperty(HeaderOriginalMargin))
             format.setProperty(HeaderOriginalMargin, format.topMargin());
         format.setTopMargin(format.property(HeaderOriginalMargin).toDouble() + HeaderHeight);
+        if (record.endPosition > block.position() + block.length())
+            format.setBottomMargin(0.0);
         if (format != block.blockFormat())
             QTextCursor(block).setBlockFormat(format);
+        if (record.endPosition > block.position() + block.length()) {
+            const QTextBlock endBlock = m_document->findBlock(record.endPosition - 1);
+            if (endBlock.isValid() && endBlock != block && endBlock.text().isEmpty() &&
+                (endBlock.blockFormat().hasProperty(QTextFormat::BlockCodeFence) ||
+                 endBlock.blockFormat().hasProperty(QTextFormat::BlockCodeLanguage))) {
+                auto endFormat = endBlock.blockFormat();
+                endFormat.setTopMargin(0.0);
+                endFormat.setBottomMargin(6.0);
+                endFormat.setLineHeight(4.0, QTextBlockFormat::FixedHeight);
+                endFormat.setProperty(TerminalPaddingProperty, true);
+                if (endFormat != endBlock.blockFormat())
+                    QTextCursor(endBlock).setBlockFormat(endFormat);
+            }
+        }
         if (record.position == 0) {
             auto root = m_document->rootFrame()->frameFormat();
             if (!root.hasProperty(RootOriginalMargin))
@@ -218,12 +255,10 @@ void CodeBlockTools::createHeader(int i)
 {
     const auto &record = m_records.at(i);
     const quint64 generation = m_generation;
-    auto *header = new QWidget(m_edit->viewport());
+    auto *header = new CodeHeaderWidget(m_edit->viewport());
     header->setObjectName(QStringLiteral("NddMarkdownCodeHeader"));
-    header->setAutoFillBackground(true);
-    header->setBackgroundRole(QPalette::AlternateBase);
     auto *row = new QHBoxLayout(header);
-    row->setContentsMargins(4, 0, 2, 0);
+    row->setContentsMargins(8, 0, 2, 1);
     const QString language = record.language.isEmpty() ? tr("文本") : record.language;
     auto *label = new QLabel(language, header);
     label->setObjectName(QStringLiteral("NddMarkdownCodeLanguage"));
@@ -285,17 +320,27 @@ void CodeBlockTools::updatePositions()
     if (!m_edit || !m_document || !m_editor || !m_edit->isVisible() || m_edit->document() != m_document)
         return;
     // Do not force Qt's unfinished long-document layout from an overlay timer.
+    // Still position headers for code blocks whose layout is already complete.
     const auto last = m_document->lastBlock();
-    if (last.layout() && last.layout()->lineCount() == 0) {
-        m_layoutTimer->start(50);
-        return;
-    }
+    const bool layoutIncomplete = last.layout() && last.layout()->lineCount() == 0;
+    bool sawUnlaidBlock = false;
     m_layoutTimer->setInterval(16);
     const int width = m_edit->viewport()->width();
+    const qreal rootLeftMargin = qMax(m_document->documentMargin(),
+                                      m_document->rootFrame()->frameFormat().leftMargin());
+    const qreal rootRightMargin = qMax(m_document->documentMargin(),
+                                       m_document->rootFrame()->frameFormat().rightMargin());
     for (int i = 0; i < m_headers.size(); ++i) {
         if (m_records.at(i).position < 0)
             continue;
         auto *header = m_headers.at(i).data();
+        const QTextBlock block = m_document->findBlock(m_records.at(i).position);
+        if (layoutIncomplete && (!block.isValid() || !block.layout() || block.layout()->lineCount() == 0)) {
+            sawUnlaidBlock = true;
+            if (header)
+                header->hide();
+            continue;
+        }
         QTextCursor cursor(m_document);
         cursor.setPosition(m_records.at(i).position);
         const QRect text = m_edit->cursorRect(cursor);
@@ -314,8 +359,9 @@ void CodeBlockTools::updatePositions()
             createHeader(i);
             header = m_headers.at(i);
         }
-        const int left = qMax(8, qRound(m_document->documentMargin() + cursor.blockFormat().leftMargin()));
-        header->setGeometry(left, top, qMax(0, width - left - 12), HeaderHeight - 2);
+        const int left = qMax(8, qRound(rootLeftMargin + cursor.blockFormat().leftMargin()));
+        const int rightInset = qMax(8, qRound(rootRightMargin + cursor.blockFormat().rightMargin()));
+        header->setGeometry(left, top, qMax(0, width - left - rightInset), HeaderHeight - 1);
         QPalette colors = m_edit->palette();
         header->setPalette(colors);
         if (auto *label = header->findChild<QLabel *>()) {
@@ -331,16 +377,26 @@ void CodeBlockTools::updatePositions()
         header->show();
         header->raise();
     }
+    if (sawUnlaidBlock)
+        m_layoutTimer->start(50);
     updateSelection();
 }
 
 QString CodeBlockTools::htmlForExport(const QTextDocument *document)
 {
-    bool decorated = document->rootFrame()->frameFormat().hasProperty(RootOriginalMargin);
-    for (auto block = document->begin(); block.isValid(); block = block.next()) {
-        if (block.blockFormat().hasProperty(HeaderOriginalMargin)) {
-            decorated = true;
-            break;
+    auto rootFormat = document->rootFrame()->frameFormat();
+    const qreal docMargin = document->documentMargin();
+    bool decorated = rootFormat.hasProperty(RootOriginalMargin) ||
+        !qFuzzyCompare(rootFormat.leftMargin(), docMargin) ||
+        !qFuzzyCompare(rootFormat.rightMargin(), docMargin) ||
+        document->property("_markdownview_has_images").toBool();
+    if (!decorated) {
+        for (auto block = document->begin(); block.isValid(); block = block.next()) {
+            const auto bf = block.blockFormat();
+            if (bf.hasProperty(HeaderOriginalMargin) || bf.hasProperty(TerminalPaddingProperty)) {
+                decorated = true;
+                break;
+            }
         }
     }
     if (!decorated)
@@ -350,16 +406,62 @@ QString CodeBlockTools::htmlForExport(const QTextDocument *document)
     if (root.hasProperty(RootOriginalMargin)) {
         root.setTopMargin(root.property(RootOriginalMargin).toDouble());
         root.clearProperty(RootOriginalMargin);
-        clean->rootFrame()->setFrameFormat(root);
     }
+    root.setLeftMargin(docMargin);
+    root.setRightMargin(docMargin);
+    clean->rootFrame()->setFrameFormat(root);
     QTextCursor edit(clean.get());
     edit.beginEditBlock();
     for (auto block = clean->begin(); block.isValid(); block = block.next()) {
         auto format = block.blockFormat();
+        bool changed = false;
         if (format.hasProperty(HeaderOriginalMargin)) {
             format.setTopMargin(format.property(HeaderOriginalMargin).toDouble());
             format.clearProperty(HeaderOriginalMargin);
+            changed = true;
+        }
+        if (format.hasProperty(TerminalPaddingProperty)) {
+            format.clearProperty(TerminalPaddingProperty);
+            format.clearProperty(QTextFormat::LineHeight);
+            format.clearProperty(QTextFormat::LineHeightType);
+            changed = true;
+        }
+        if (changed)
             QTextCursor(block).setBlockFormat(format);
+
+        struct ImageRestore {
+            int position;
+            int length;
+            QTextImageFormat format;
+        };
+        QVector<ImageRestore> images;
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment fragment = it.fragment();
+            if (!fragment.isValid() || !fragment.charFormat().isImageFormat())
+                continue;
+            QTextImageFormat img = fragment.charFormat().toImageFormat();
+            if (!img.hasProperty(ImageOriginalWidthProperty) &&
+                !img.hasProperty(ImageOriginalHeightProperty))
+                continue;
+            const double origW = img.property(ImageOriginalWidthProperty).toDouble();
+            const double origH = img.property(ImageOriginalHeightProperty).toDouble();
+            img.clearProperty(ImageOriginalWidthProperty);
+            img.clearProperty(ImageOriginalHeightProperty);
+            if (origW > 0.0)
+                img.setWidth(origW);
+            else
+                img.clearProperty(QTextFormat::ImageWidth);
+            if (origH > 0.0)
+                img.setHeight(origH);
+            else
+                img.clearProperty(QTextFormat::ImageHeight);
+            images.append({fragment.position(), fragment.length(), img});
+        }
+        for (const ImageRestore &restore : images) {
+            QTextCursor imgCursor(clean.get());
+            imgCursor.setPosition(restore.position);
+            imgCursor.setPosition(restore.position + restore.length, QTextCursor::KeepAnchor);
+            imgCursor.setCharFormat(restore.format);
         }
     }
     edit.endEditBlock();

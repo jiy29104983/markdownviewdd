@@ -26,6 +26,17 @@ QAccessibleTextInterface *textInterface(QWidget *editor)
 }
 }
 
+qint64 readAccessibleCharacterCount(QWidget *editor)
+{
+    const QPointer<QWidget> guard(editor);
+    QAccessibleTextInterface *text = textInterface(editor);
+    if (!guard || !text) {
+        return -1;
+    }
+    const int count = text->characterCount();
+    return (!guard || count < 0) ? -1 : static_cast<qint64>(count);
+}
+
 SourceReadResult readAccessibleSource(QWidget *editor)
 {
     const QPointer<QWidget> guard(editor);

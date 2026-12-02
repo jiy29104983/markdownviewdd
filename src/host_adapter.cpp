@@ -40,6 +40,11 @@ public:
         return readAccessibleSource(editor);
     }
 
+    qint64 sourceCharacterCount(QWidget *editor) const override
+    {
+        return readAccessibleCharacterCount(editor);
+    }
+
     SourceNavigationResult navigateSource(QWidget *editor, int line, int offset,
         const std::function<bool()> &stillCurrent) override
     {

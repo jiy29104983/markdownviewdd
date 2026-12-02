@@ -53,9 +53,10 @@ public:
     void showMessage(const QString &title, const QString &message);
     void setDocumentInfo(const QString &filePath, bool hasDocument = true);
     void setRefreshStatus(const QString &status, const QString &details,
-                          bool failed = false);
+                          bool failed = false, bool needsRefresh = false);
     void setRefreshMode(RefreshMode mode);
     void setSyncScrolling(bool enabled);
+    void setExportEnabled(bool enabled);
     void setReadingFont(const QFont &font, qreal zoom);
     bool nativeScrollRatioFor(QWidget *editor, double *ratio) const;
     void preserveNativeScrollRatio(QWidget *editor, quint64 contentVersion,
@@ -89,6 +90,8 @@ signals:
     void navigationTargetReleased();
     void headingActivated(const HeadingRecord &heading);
     void nativeZoomChanged(qreal zoom);
+    void zoomResetRequested();
+    void exportRequested();
     void refreshRequested();
     void refreshModeChanged(RefreshMode mode);
     void syncScrollingChanged(bool enabled);
@@ -118,6 +121,11 @@ private:
     bool applyDocumentStyle(QTextEdit *textEdit);
     void restyleNativePreview(double ratio);
     bool handleNativeWheel(QObject *watched, QEvent *event);
+    bool adjustNativeZoom(int steps);
+    void resetNativeZoom();
+    void updateZoomIndicator();
+    void updateRefreshIndicator();
+    void updateHoverFeedback(const QString &anchor);
     bool scrollNativeToAnchor(const QString &anchor);
     void showLinkFailure(const QUrl &url, const QString &reason);
     bool hasDisplayedPreviewFor(QWidget *editor, quint64 contentVersion) const;
@@ -126,11 +134,17 @@ private:
 
     CodeBlockTools *m_codeTools = nullptr;
     bool m_wrapCode = true;
+    bool m_useSansFont = false;
+    bool m_headingIndent = false;
+    bool m_relaxedLineHeight = true;
+    bool m_limitReadingWidth = true;
     PreviewSearch *m_search = nullptr;
     HeadingOutline *m_outline = nullptr;
     QSplitter *m_splitter = nullptr;
     QWidget *m_previewContainer = nullptr;
     QTimer *m_headingTimer = nullptr;
+    QTimer *m_feedbackTimer = nullptr;
+    QTimer *m_outlineSaveTimer = nullptr;
     QMetaObject::Connection m_headingScrollConnection;
     HeadingRecord m_navigationTarget;
     int m_navigationLength = 0;
@@ -142,9 +156,13 @@ private:
     QLabel *m_documentLabel = nullptr;
     QLabel *m_statusLabel = nullptr;
     QLabel *m_feedbackLabel = nullptr;
+    QToolButton *m_refreshButton = nullptr;
     QToolButton *m_modeButton = nullptr;
+    QToolButton *m_outlineButton = nullptr;
+    QToolButton *m_zoomButton = nullptr;
     QAction *m_autoMode = nullptr;
     QAction *m_manualMode = nullptr;
+    QAction *m_exportAction = nullptr;
     QPointer<QMainWindow> m_dockOwner;
     QToolButton *m_floatButton = nullptr;
     Qt::DockWidgetArea m_lastDockArea = Qt::RightDockWidgetArea;
@@ -153,9 +171,13 @@ private:
     bool m_outlineWanted = true;
     bool m_compactOutline = false;
     bool m_updatingChrome = false;
+    bool m_refreshFailed = false;
+    bool m_refreshPending = false;
     QList<QWidget *> m_chromeWidgets;
     QString m_documentName;
     QString m_documentDetails;
+    QString m_savedStatusText;
+    QString m_hoveredAnchor;
     QWidget *m_errorRow = nullptr;
     QLabel *m_errorLabel = nullptr;
     void updateChrome();
@@ -174,6 +196,7 @@ private:
     QMetaObject::Connection m_nativeScrollRangeConnection;
     QTimer *m_layoutSyncTimer = nullptr;
     QTimer *m_themeStyleTimer = nullptr;
+    QTimer *m_resizeStyleTimer = nullptr;
     QString m_currentFilePath;
     UrlOpener m_urlOpener;
     QUrl m_pressedLink;
