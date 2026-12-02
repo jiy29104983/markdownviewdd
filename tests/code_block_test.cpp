@@ -538,6 +538,8 @@ void CodeBlockTest::attachedButtonsVirtualized()
     QPointer<QToolButton> initial;
     QTRY_VERIFY((initial = copyButton(f, 0)) && initial->isVisible());
     QVERIFY(f.preview()->findChildren<QToolButton *>(QStringLiteral("NddMarkdownCopyCode")).size() < 12);
+    QTRY_VERIFY(f.preview()->document()->lastBlock().layout() &&
+                f.preview()->document()->lastBlock().layout()->lineCount() > 0);
     f.preview()->verticalScrollBar()->setValue(f.preview()->verticalScrollBar()->maximum());
     QVERIFY(!initial || !initial->isVisible());
     QPointer<QToolButton> last;
