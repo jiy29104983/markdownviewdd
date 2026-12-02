@@ -1094,6 +1094,7 @@ void MarkdownPreviewDock::updateChrome()
         "QToolButton:hover, QToolButton:pressed { background: palette(midlight); }"
         "QToolButton:checked { background: palette(alternate-base); border-color: palette(highlight); }"
         "QToolButton:focus { border-color: palette(highlight); }"
+        "QToolButton#NddMarkdownOutlineSettings::menu-indicator { image: none; width: 0px; height: 0px; }"
         "QWidget#NddMarkdownRefreshGroup { border: 1px solid palette(mid); border-radius: 4px; }"
         "QWidget#NddMarkdownTitleBar { border-bottom: 1px solid palette(midlight); }");
     // Re-polish only chrome: touching the Dock stylesheet also re-polishes the
@@ -1382,7 +1383,8 @@ bool MarkdownPreviewDock::applyDocumentStyle(QTextEdit *textEdit)
             }
             blockFormat.setBottomMargin(end ? 6.0 : 0.0);
             if (terminal) {
-                blockFormat.setLineHeight(4.0, QTextBlockFormat::FixedHeight);
+                blockFormat.clearProperty(QTextFormat::LineHeight);
+                blockFormat.clearProperty(QTextFormat::LineHeightType);
                 blockFormat.setProperty(CodeBlockTools::TerminalPaddingProperty, true);
             } else if (blockFormat.hasProperty(CodeBlockTools::TerminalPaddingProperty) ||
                        blockFormat.lineHeightType() != QTextBlockFormat::SingleHeight) {
@@ -1404,6 +1406,19 @@ bool MarkdownPreviewDock::applyDocumentStyle(QTextEdit *textEdit)
         QTextCursor blockCursor(block);
         if (block.blockFormat() != blockFormat) {
             blockCursor.setBlockFormat(blockFormat);
+        }
+        if (codeBlock && blockFormat.hasProperty(CodeBlockTools::TerminalPaddingProperty)) {
+            QTextCharFormat termChar = block.charFormat();
+            if (!qFuzzyCompare(termChar.fontPointSize(), 4.0)) {
+                termChar.setFontPointSize(4.0);
+                blockCursor.setBlockCharFormat(termChar);
+            }
+        } else if (!blockFormat.hasProperty(CodeBlockTools::TerminalPaddingProperty) &&
+                   block.text().isEmpty() &&
+                   qFuzzyCompare(block.charFormat().fontPointSize(), 4.0)) {
+            QTextCharFormat restoredChar = block.charFormat();
+            restoredChar.clearProperty(QTextFormat::FontPointSize);
+            blockCursor.setBlockCharFormat(restoredChar);
         }
         auto styledFormat = [&](QTextCharFormat format) {
             // Qt 5.15.2 imports code with setFont(systemFont(FixedFont)); on

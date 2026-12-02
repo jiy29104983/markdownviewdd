@@ -538,6 +538,7 @@ void CodeBlockTest::attachedButtonsVirtualized()
     QPointer<QToolButton> initial;
     QTRY_VERIFY((initial = copyButton(f, 0)) && initial->isVisible());
     QVERIFY(f.preview()->findChildren<QToolButton *>(QStringLiteral("NddMarkdownCopyCode")).size() < 12);
+    QMetaObject::invokeMethod(f.controller.get(), "setSyncScrolling", Qt::DirectConnection, Q_ARG(bool, false));
     QTRY_VERIFY(f.preview()->document()->lastBlock().layout() &&
                 f.preview()->document()->lastBlock().layout()->lineCount() > 0);
     f.preview()->verticalScrollBar()->setValue(f.preview()->verticalScrollBar()->maximum());
@@ -583,9 +584,10 @@ void CodeBlockTest::codeBlockMarginsAndSafeHtmlTolerance()
     QVERIFY(b4.text().isEmpty());
     QVERIFY(b4.blockFormat().hasProperty(CodeBlockTools::TerminalPaddingProperty));
     QCOMPARE(b4.blockFormat().bottomMargin(), 6.0);
+    QCOMPARE(b4.charFormat().fontPointSize(), 4.0);
 
     const QString exported = CodeBlockTools::htmlForExport(doc);
-    QVERIFY(!exported.contains(QStringLiteral("line-height:4px")));
+    QVERIFY(!exported.contains(QStringLiteral("font-size:4pt")));
 }
 
 void CodeBlockTest::screenshots()

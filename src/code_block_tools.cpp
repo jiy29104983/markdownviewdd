@@ -190,10 +190,16 @@ void CodeBlockTools::setSnapshot(QTextEdit *edit, const QVector<CodeBlockRecord>
                 auto endFormat = endBlock.blockFormat();
                 endFormat.setTopMargin(0.0);
                 endFormat.setBottomMargin(6.0);
-                endFormat.setLineHeight(4.0, QTextBlockFormat::FixedHeight);
+                endFormat.clearProperty(QTextFormat::LineHeight);
+                endFormat.clearProperty(QTextFormat::LineHeightType);
                 endFormat.setProperty(TerminalPaddingProperty, true);
                 if (endFormat != endBlock.blockFormat())
                     QTextCursor(endBlock).setBlockFormat(endFormat);
+                auto endChar = endBlock.charFormat();
+                if (!qFuzzyCompare(endChar.fontPointSize(), 4.0)) {
+                    endChar.setFontPointSize(4.0);
+                    QTextCursor(endBlock).setBlockCharFormat(endChar);
+                }
             }
         }
         if (record.position == 0) {
@@ -424,6 +430,10 @@ QString CodeBlockTools::htmlForExport(const QTextDocument *document)
             format.clearProperty(TerminalPaddingProperty);
             format.clearProperty(QTextFormat::LineHeight);
             format.clearProperty(QTextFormat::LineHeightType);
+            auto endChar = block.charFormat();
+            endChar.clearProperty(QTextFormat::FontPointSize);
+            endChar.clearProperty(QTextFormat::FontPixelSize);
+            QTextCursor(block).setBlockCharFormat(endChar);
             changed = true;
         }
         if (changed)
