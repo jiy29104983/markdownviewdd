@@ -1216,6 +1216,11 @@ void MarkdownPreviewDockLifecycleTest::focusAndNarrowOutlineStayInLayout()
     QVERIFY(status->isVisible() && outline->isVisible());
     QTest::qWait(80);
     QCOMPARE(view->verticalScrollBar()->value(), 0);
+    // A wide title font must not impose the expanded toolbar's minimum width.
+    QFont wideTitle = dock.titleBarWidget()->font();
+    wideTitle.setPixelSize(24);
+    dock.titleBarWidget()->setFont(wideTitle);
+    QCoreApplication::processEvents();
     dock.resize(310, 620);
     QTRY_VERIFY(dock.width() < 355);
     QVERIFY(!mode->isVisible() && mode->menu()->menuAction()->isVisible());

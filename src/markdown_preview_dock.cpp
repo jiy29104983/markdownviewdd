@@ -59,6 +59,20 @@ namespace {
 constexpr int kLayoutSyncDelayMs = 32;
 constexpr int kFeedbackAutoHideMs = 5000;
 constexpr int kOutlineSaveDelayMs = 200;
+
+// QDockWidget measures the title's minimumSizeHint before sending a resize.
+// Report the compact width even while text labels from the wide layout are
+// visible, otherwise a wide font can prevent the first compact resize.
+class PreviewTitleBar final : public QWidget
+{
+public:
+    using QWidget::QWidget;
+    QSize minimumSizeHint() const override
+    {
+        return {220, QWidget::minimumSizeHint().height()};
+    }
+};
+
 bool isSupportedScheme(const QString &scheme)
 {
     return scheme == QStringLiteral("http") || scheme == QStringLiteral("https") ||
@@ -110,10 +124,7 @@ MarkdownPreviewDock::MarkdownPreviewDock(QWidget *parent)
     m_outlineWidth = ReadingSettings::outlineWidth();
 
     m_dockOwner = qobject_cast<QMainWindow *>(parent);
-    auto *title = new QWidget(this);
-    // Allow the first resize to cross the breakpoints even when the labels
-    // are still visible and their size hints describe the wider layout.
-    title->setMinimumWidth(220);
+    auto *title = new PreviewTitleBar(this);
     title->setObjectName(QStringLiteral("NddMarkdownTitleBar"));
     auto *titleLayout = new QHBoxLayout(title);
     titleLayout->setContentsMargins(8, 5, 6, 5);
