@@ -64,6 +64,10 @@ Notepad--/
 
 发布包同时提供 SHA256 校验文件，校验方法见[版本说明](docs/releases/v0.3.1.md)。图片与完整文档可在[项目主页](https://github.com/jiy29104983/markdownviewdd#readme)在线查看。
 
+## 社区
+
+- [LINUX DO - 新的理想型社区](https://linux.do/)
+
 ## 常用操作
 
 从 **插件 → Markdown 预览** 打开主菜单。侧栏右上角的**设置**按钮可以调整阅读排版、切换大纲位置和导出 HTML。
