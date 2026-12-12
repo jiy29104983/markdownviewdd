@@ -14,10 +14,10 @@
 
 struct HtmlSnapshot;
 class QAction;
+class QDialog;
 class QEvent;
 class MarkdownPreviewDock;
 class QMenu;
-class QMessageBox;
 class QTimer;
 class QTextEdit;
 class QWidget;
@@ -153,7 +153,7 @@ private:
     qint64 m_fileBytes = 0;
     QString m_protectionReason;
     QString m_oversizedDescription;
-    QPointer<QMessageBox> m_loadPrompt;
+    QPointer<QDialog> m_loadPrompt;
     bool m_renderInProgress = false;
     bool m_scheduledInitialRender = false;
     QPointer<QWidget> m_scheduledEditor;

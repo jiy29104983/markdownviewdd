@@ -9,11 +9,14 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QFileInfo>
 #include <QKeySequence>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QLocale>
 #include <QMainWindow>
 #include <QMenu>
@@ -26,6 +29,7 @@
 #include <QTextDocument>
 #include <QStringList>
 #include <QTimer>
+#include <QVBoxLayout>
 #include <QtMath>
 
 namespace {
@@ -549,22 +553,32 @@ void PreviewController::confirmLargeDocument(RenderRequest request)
     const bool exporting = request == RenderRequest::Export;
     const auto editor = m_editor;
     const quint64 version = m_contentVersion;
-    auto *box = new QMessageBox(QMessageBox::Question,
-        tr("加载超大文档 · %1").arg(QFileInfo(m_editorFilePath).fileName()),
-        tr("%1。完整排版可能让编辑器暂时无法响应。").arg(m_oversizedDescription),
-        QMessageBox::Cancel, m_notepad);
+    auto *box = new QDialog(m_notepad);
     m_loadPrompt = box;
     box->setObjectName(QStringLiteral("NddMarkdownLoadPrompt"));
+    box->setWindowTitle(tr("加载超大文档 · %1").arg(QFileInfo(m_editorFilePath).fileName()));
     box->setAttribute(Qt::WA_DeleteOnClose);
-    box->setInformativeText(tr("加载后自动刷新仍会暂停。需要更新时，请点击“立即刷新”。"));
-    auto *load = box->addButton(exporting ? tr("加载并导出…") : tr("加载预览"), QMessageBox::AcceptRole);
+    auto *layout = new QVBoxLayout(box);
+    auto *message = new QLabel(tr("%1。完整排版可能让编辑器暂时无法响应。\n\n"
+                                  "加载后自动刷新仍会暂停。需要更新时，请点击“立即刷新”。")
+                                   .arg(m_oversizedDescription), box);
+    message->setWordWrap(true);
+    message->setMinimumWidth(message->fontMetrics().height() * 19);
+    layout->addWidget(message);
+    auto *buttons = new QDialogButtonBox(box);
+    auto *load = buttons->addButton(exporting ? tr("加载并导出…") : tr("加载预览"),
+                                    QDialogButtonBox::AcceptRole);
     load->setObjectName(QStringLiteral("NddMarkdownConfirmLoad"));
-    box->button(QMessageBox::Cancel)->setText(tr("取消"));
-    box->setDefaultButton(QMessageBox::Cancel);
-    connect(box, &QMessageBox::finished, this, [this]() { m_loadPrompt = nullptr; });
-    // Let the message box finish closing before the save dialog starts its
-    // nested event loop. It can otherwise delete the box mid-click.
-    connect(load, &QPushButton::clicked, this, [this, editor, version, request]() {
+    auto *cancel = buttons->addButton(QDialogButtonBox::Cancel);
+    cancel->setText(tr("取消"));
+    cancel->setDefault(true);
+    cancel->setFocus();
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, box, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, box, &QDialog::reject);
+    connect(box, &QDialog::finished, this, [this]() { m_loadPrompt = nullptr; });
+    // Close the prompt before starting the save dialog's nested event loop.
+    connect(box, &QDialog::accepted, this, [this, editor, version, request]() {
         // A delayed answer belongs only to the document the prompt described.
         synchronizeActiveEditor();
         if (!editor || editor != m_editor || version != m_contentVersion)
