@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(ndd-markdown-view VERSION 0.2.12 LANGUAGES CXX)
+project(ndd-markdown-view VERSION 0.3.0 LANGUAGES CXX)
 
 include(CTest)
 
@@ -20,6 +20,18 @@ endif()
 add_compile_definitions(NDD_MARKDOWN_VIEW_VERSION="${PROJECT_VERSION}")
 
 add_library(markdownview_objects OBJECT
+    src/preview_theme.h
+    src/document_style.cpp
+    src/document_style.h
+    src/preview_geometry.h
+    src/preview_decorations.cpp
+    src/prose_decorations.cpp
+    src/preview_decorations.h
+    src/prose_decorations.h
+    src/preview_assets.cpp
+    src/preview_assets.h
+    src/code_highlighter.cpp
+    src/code_highlighter.h
     src/diagnostics.cpp
     src/diagnostics.h
     src/saved_markdown_font.cpp
@@ -98,6 +110,15 @@ if(BUILD_TESTING)
         tests/preview_search_test.cpp search 120)
     add_markdownview_test(markdownview_code_tests
         tests/code_block_test.cpp code 120)
+
+    add_markdownview_test(markdownview_highlighter_tests
+        tests/code_highlighter_test.cpp highlighter 60)
+
+    add_markdownview_test(markdownview_prose_tests
+        tests/prose_decorations_test.cpp prose 60)
+
+    add_markdownview_test(markdownview_assets_tests
+        tests/preview_assets_test.cpp assets 60)
 
     if(WIN32)
         # Qt 5.15's offscreen backend uses the basic font database, which

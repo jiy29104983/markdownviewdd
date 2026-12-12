@@ -1,4 +1,5 @@
 #include "heading_outline.h"
+#include "preview_theme.h"
 #include "preview_ui.h"
 
 #include <QEvent>
@@ -12,41 +13,45 @@
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <functional>
 
 HeadingOutline::HeadingOutline(QWidget *parent) : QWidget(parent)
 {
     setObjectName(QStringLiteral("NddMarkdownOutline"));
+    setAttribute(Qt::WA_StyledBackground);
     setMinimumWidth(100);
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(4, 4, 4, 4);
+    layout->setContentsMargins(6, 6, 6, 6);
     layout->setSpacing(4);
     auto *headerRow = new QHBoxLayout;
-    headerRow->setContentsMargins(2, 0, 0, 0);
+    headerRow->setContentsMargins(5, 0, 0, 0);
     headerRow->setSpacing(2);
     auto *title = new QLabel(tr("大纲"), this);
+    title->setObjectName(QStringLiteral("NddMarkdownOutlineTitle"));
+    title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     QFont titleFont = title->font();
-    titleFont.setBold(true);
+    titleFont.setWeight(QFont::DemiBold);
     title->setFont(titleFont);
     headerRow->addWidget(title, 1);
 
     m_filterButton = new QToolButton(this);
     m_filterButton->setObjectName(QStringLiteral("NddMarkdownOutlineFilterToggle"));
     PreviewUi::setup(m_filterButton, PreviewUi::Symbol::Filter, tr("筛选标题"));
-    m_filterButton->setFixedSize(24, 24);
     m_filterButton->setCheckable(true);
     headerRow->addWidget(m_filterButton);
 
     m_expandButton = new QToolButton(this);
     m_expandButton->setObjectName(QStringLiteral("NddMarkdownOutlineExpandToggle"));
     PreviewUi::setup(m_expandButton, PreviewUi::Symbol::CollapseAll, tr("全部折叠／展开"));
-    m_expandButton->setFixedSize(24, 24);
     headerRow->addWidget(m_expandButton);
     layout->addLayout(headerRow);
 
     m_filterEdit = new QLineEdit(this);
     m_filterEdit->setObjectName(QStringLiteral("NddMarkdownOutlineFilter"));
     m_filterEdit->setPlaceholderText(tr("筛选标题…"));
+    m_filterEdit->setAccessibleName(tr("筛选标题"));
+    m_filterEdit->setMinimumHeight(28);
     m_filterEdit->setClearButtonEnabled(true);
     m_filterEdit->hide();
     layout->addWidget(m_filterEdit);
@@ -55,21 +60,32 @@ HeadingOutline::HeadingOutline(QWidget *parent) : QWidget(parent)
     m_state->setObjectName(QStringLiteral("NddMarkdownOutlineStatus"));
     m_state->setTextFormat(Qt::PlainText);
     m_state->setWordWrap(true);
+    m_state->setMargin(5);
     layout->addWidget(m_state);
     m_tree = new QTreeWidget(this);
     m_tree->setObjectName(QStringLiteral("NddMarkdownOutlineTree"));
     m_tree->setAccessibleName(tr("标题大纲"));
     m_tree->setFrameShape(QFrame::NoFrame);
     m_tree->setIndentation(14);
-    m_tree->setColumnCount(2);
+    m_tree->setColumnCount(3);
+    m_tree->setMouseTracking(true);
+    m_tree->setTextElideMode(Qt::ElideRight);
     m_tree->setHeaderHidden(true);
     m_tree->setUniformRowHeights(true);
     m_tree->setSelectionMode(QAbstractItemView::SingleSelection);
     m_tree->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_tree->header()->setStretchLastSection(false);
-    m_tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-    m_tree->header()->setSectionResizeMode(1, QHeaderView::Fixed);
-    m_tree->header()->resizeSection(1, 26);
+    // The narrow leading column draws the reading marker using a native
+    // cell background. Keep the disclosure controls in the title column.
+    auto *header = m_tree->header();
+    header->setStretchLastSection(false);
+    header->setMinimumSectionSize(3);
+    header->setSectionResizeMode(0, QHeaderView::Stretch);
+    header->setSectionResizeMode(1, QHeaderView::Fixed);
+    header->setSectionResizeMode(2, QHeaderView::Fixed);
+    header->resizeSection(1, 20);
+    header->resizeSection(2, 3);
+    header->moveSection(2, 0);
+    m_tree->setTreePosition(0);
     m_tree->viewport()->installEventFilter(this);
     layout->addWidget(m_tree, 1);
 
@@ -110,21 +126,32 @@ HeadingOutline::HeadingOutline(QWidget *parent) : QWidget(parent)
         }
     });
     connect(m_filterEdit, &QLineEdit::textChanged, this, &HeadingOutline::applyFilter);
+    setTheme(palette());
     updateExpandButtonIcon();
 }
 
-void HeadingOutline::changeEvent(QEvent *event)
+void HeadingOutline::setTheme(const QPalette &colors)
 {
-    QWidget::changeEvent(event);
-    if (event && (event->type() == QEvent::PaletteChange ||
-                  event->type() == QEvent::ApplicationPaletteChange ||
-                  event->type() == QEvent::StyleChange)) {
-        updateMarker();
-        updateExpandButtonIcon();
-        if (m_filterButton) {
-            m_filterButton->setIcon(PreviewUi::icon(PreviewUi::Symbol::Filter, m_filterButton));
-        }
+    const PreviewTheme theme(colors);
+    const QString style = theme.buttonStyle() + theme.inputStyle() + QStringLiteral(
+        "QWidget#NddMarkdownOutline, QTreeWidget { background: %1; color: %2; }"
+        "QLabel#NddMarkdownOutlineTitle { color: %2; }"
+        "QLabel#NddMarkdownOutlineStatus { color: %3; }"
+        "QTreeWidget { selection-background-color: %6; selection-color: %2; }"
+        "QTreeWidget::item { height: %4px; }"
+        "QTreeWidget::item:hover { background: %5; }"
+        "QTreeWidget::item:selected { background: %6; color: %2; }"
+        "QTreeWidget::item:selected:focus { color: %7; }")
+        .arg(theme.sidebar.name(), theme.text.name(), theme.muted.name(),
+             QString::number(qMax(28, fontMetrics().height() + 6)),
+             theme.hover.name(), theme.pressed.name(), theme.accent.name());
+    if (styleSheet() != style) {
+        setStyleSheet(style);
+        // Apply a saved preset even if the Dock hasn't been shown yet.
+        ensurePolished();
     }
+    setPalette(colors);
+    updateMarker();
 }
 
 bool HeadingOutline::eventFilter(QObject *watched, QEvent *event)
@@ -140,7 +167,7 @@ bool HeadingOutline::eventFilter(QObject *watched, QEvent *event)
 
 void HeadingOutline::saveExpansion()
 {
-    if (!m_editor || (m_filterEdit && !m_filterEdit->text().isEmpty())) {
+    if (!m_editor || m_filterApplied) {
         return;
     }
     QHash<QString, bool> states;
@@ -154,13 +181,16 @@ void HeadingOutline::clearSnapshot()
 {
     saveExpansion();
     m_editor = nullptr;
+    m_marker = nullptr;
     m_currentHeading = -1;
+    m_stale = false;
+    m_filterApplied = false;
+    m_noResults = false;
     m_headings.clear();
     m_items.clear();
     m_expansionKeys.clear();
     m_tree->clear();
-    m_state->setText(tr("尚无可用预览"));
-    m_state->show();
+    updateStatus();
     updateExpandButtonIcon();
 }
 
@@ -200,7 +230,13 @@ void HeadingOutline::setSnapshot(const QVector<HeadingRecord> &headings,
         auto *item = parents.isEmpty() ? new QTreeWidgetItem(m_tree)
                                        : new QTreeWidgetItem(m_items.at(parents.last()));
         item->setText(0, heading.text.isEmpty() ? tr("（空标题）") : heading.text);
-        item->setToolTip(0, heading.text);
+        item->setToolTip(0, item->text(0));
+        if (parents.isEmpty()) {
+            QFont topLevel;
+            topLevel.setWeight(QFont::DemiBold);
+            item->setFont(0, topLevel);
+        }
+        item->setTextAlignment(1, Qt::AlignCenter);
         item->setData(0, Qt::UserRole, i);
         m_items.append(item);
         parents.append(i);
@@ -216,10 +252,18 @@ void HeadingOutline::setSnapshot(const QVector<HeadingRecord> &headings,
 
 void HeadingOutline::setFreshness(bool stale)
 {
+    m_stale = stale;
+    updateStatus();
+}
+
+void HeadingOutline::updateStatus()
+{
     if (!m_editor) {
         m_state->setText(tr("尚无可用预览"));
-    } else if (stale) {
-        m_state->setText(tr("基于当前预览，正文待刷新"));
+    } else if (m_noResults) {
+        m_state->setText(m_stale ? tr("无匹配标题，正文待刷新") : tr("无匹配标题"));
+    } else if (m_stale) {
+        m_state->setText(tr("正文待刷新"));
     } else if (m_headings.isEmpty()) {
         m_state->setText(tr("当前文档没有标题"));
     } else {
@@ -230,13 +274,9 @@ void HeadingOutline::setFreshness(bool stale)
 
 void HeadingOutline::setCurrentBlock(int blockPosition)
 {
-    int current = -1;
-    for (int i = 0; i < m_headings.size(); ++i) {
-        if (m_headings.at(i).blockPosition > blockPosition) {
-            break;
-        }
-        current = i;
-    }
+    const auto next = std::upper_bound(m_headings.cbegin(), m_headings.cend(), blockPosition,
+        [](int value, const HeadingRecord &heading) { return value < heading.blockPosition; });
+    const int current = int(next - m_headings.cbegin()) - 1;
     if (m_currentHeading != current) {
         m_currentHeading = current;
         updateMarker();
@@ -246,12 +286,15 @@ void HeadingOutline::setCurrentBlock(int blockPosition)
 void HeadingOutline::updateMarker()
 {
     // Never setCurrentItem(), scrollToItem(), setExpanded() or setFocus().
-    const QBrush clearBrush;
-    for (QTreeWidgetItem *item : m_items) {
-        item->setText(1, QString());
-        item->setToolTip(1, QString());
-        item->setBackground(0, clearBrush);
-        item->setBackground(1, clearBrush);
+    if (m_marker) {
+        m_marker->setText(1, QString());
+        m_marker->setToolTip(1, QString());
+        m_marker->setBackground(0, QBrush());
+        m_marker->setBackground(1, QBrush());
+        m_marker->setBackground(2, QBrush());
+        m_marker->setForeground(0, QBrush());
+        m_marker->setForeground(1, QBrush());
+        m_marker = nullptr;
     }
     if (m_currentHeading < 0 || m_currentHeading >= m_items.size()) {
         return;
@@ -263,24 +306,32 @@ void HeadingOutline::updateMarker()
             visible = parent;
         }
     }
-    QColor highlight = palette().color(QPalette::Highlight);
-    highlight.setAlpha(38);
-    const QBrush highlightBrush(highlight);
+    const PreviewTheme theme(palette());
+    m_marker = visible;
+    QFont markerFont;
+    markerFont.setPixelSize(10);
+    visible->setFont(1, markerFont);
     visible->setText(1, visible == actual ? QStringLiteral("●") : QStringLiteral("◌"));
     visible->setToolTip(1, visible == actual ? tr("当前阅读章节") : tr("后代包含当前阅读章节"));
-    visible->setBackground(0, highlightBrush);
-    visible->setBackground(1, highlightBrush);
+    visible->setForeground(0, theme.accent);
+    visible->setForeground(1, theme.accent);
+    visible->setBackground(0, theme.active);
+    visible->setBackground(1, theme.active);
+    visible->setBackground(2, theme.accent);
 }
 
 void HeadingOutline::applyFilter()
 {
-    if (!m_tree || !m_filterEdit) {
-        return;
-    }
     const QString query = m_filterEdit->text().trimmed();
+    if (!m_filterApplied && query.isEmpty())
+        return;
+    if (!m_filterApplied)
+        saveExpansion();
+    m_filterApplied = !query.isEmpty();
+    m_noResults = false;
     const QSignalBlocker blocking(m_tree);
     m_tree->setUpdatesEnabled(false);
-    if (query.isEmpty()) {
+    if (!m_filterApplied) {
         const auto states = m_editor ? m_expansion.value(m_editor.data()) : QHash<QString, bool>();
         for (int i = 0; i < m_items.size(); ++i) {
             m_items.at(i)->setHidden(false);
@@ -302,11 +353,14 @@ void HeadingOutline::applyFilter()
             }
             return visible;
         };
+        m_noResults = !m_items.isEmpty();
         for (int i = 0; i < m_tree->topLevelItemCount(); ++i) {
-            filterItem(m_tree->topLevelItem(i));
+            if (filterItem(m_tree->topLevelItem(i)))
+                m_noResults = false;
         }
     }
     m_tree->setUpdatesEnabled(true);
+    updateStatus();
     updateMarker();
     updateExpandButtonIcon();
 }

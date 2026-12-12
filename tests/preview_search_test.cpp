@@ -3,10 +3,10 @@
 #include "host_adapter.h"
 #include "markdown_preview_dock.h"
 #include "preview_controller.h"
+#include "preview_theme.h"
 
 #include <QAction>
 #include <QApplication>
-#include <QCheckBox>
 #include <QClipboard>
 #include <QContextMenuEvent>
 #include <QDir>
@@ -21,8 +21,6 @@
 #include <QTabWidget>
 #include <QTextBlock>
 #include <QTextEdit>
-#include <QCheckBox>
-#include <QGridLayout>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTextLayout>
@@ -187,6 +185,8 @@ private slots:
     void formattingDuringSearch();
     void failureRejectsPartialDocument();
     void themeAndZoom();
+    void themedMatchesAndNoResultFeedback();
+    void foldedTailDoesNotDelayHighlights();
     void wideTableNavigation();
     void resizeUpdatesHighlights();
     void longDocument_data();
@@ -225,7 +225,7 @@ void PreviewSearchTest::matching()
     f.preview()->setPlainText(text);
     f.dock->setSearchStatus(f.controller->previewStatus());
     auto *s = search(f);
-    s->findChild<QCheckBox *>()->setChecked(sensitive);
+    s->findChild<QToolButton *>(QStringLiteral("NddMarkdownSearchCase"))->setChecked(sensitive);
     setQuery(s, needle);
     QTRY_VERIFY(!s->isSearching());
     QCOMPARE(s->matchCount(), count);
@@ -437,9 +437,9 @@ void PreviewSearchTest::windowIsolationAndClose()
     setQuery(a, QStringLiteral("needle")); setQuery(b, QStringLiteral("middle"));
     QTRY_VERIFY(!a->isSearching() && !b->isSearching());
     QCOMPARE(a->matchCount(), 2); QCOMPARE(b->matchCount(), 1);
-    a->findChild<QCheckBox *>()->setChecked(true);
+    a->findChild<QToolButton *>(QStringLiteral("NddMarkdownSearchCase"))->setChecked(true);
     a->closeSearch();
-    QVERIFY(!a->findChild<QCheckBox *>()->isChecked());
+    QVERIFY(!a->findChild<QToolButton *>(QStringLiteral("NddMarkdownSearchCase"))->isChecked());
     QCOMPARE(query(b)->text(), QStringLiteral("middle"));
     QCOMPARE(b->matchCount(), 1);
     a->openSearch(); QCOMPARE(query(a)->text(), QString());
@@ -671,6 +671,79 @@ void PreviewSearchTest::themeAndZoom()
     QCOMPARE(s->matchCount(), 2);
 }
 
+void PreviewSearchTest::themedMatchesAndNoResultFeedback()
+{
+    QWidget editor;
+    QTextEdit view;
+    view.setMarkdown(QStringLiteral("**Needle** and needle"));
+    view.show();
+    PreviewSearch bar;
+    bar.resize(820, 80);
+    bar.setSnapshot(&view, &editor, 1);
+    bar.openSearch();
+    auto *toggle = bar.findChild<QToolButton *>(QStringLiteral("NddMarkdownSearchCase"));
+    auto *count = bar.findChild<QLabel *>(QStringLiteral("NddMarkdownSearchCount"));
+    QVERIFY(toggle && count);
+    QCOMPARE(toggle->text(), QStringLiteral("Aa"));
+    QCOMPARE(toggle->accessibleName(), QStringLiteral("区分大小写"));
+    QVERIFY(toggle->isCheckable());
+    setQuery(&bar, QStringLiteral("NEEDLE"));
+    QTRY_VERIFY(!bar.isSearching());
+    QCOMPARE(bar.matchCount(), 2);
+    QVERIFY(query(&bar)->geometry().left() > bar.width() / 3);
+    const auto html = view.document()->toHtml();
+    for (const auto &preset : {QStringLiteral("light"), QStringLiteral("dark"), QStringLiteral("warm")}) {
+        const auto colors = PreviewTheme::paletteFor(QApplication::palette(), preset);
+        const PreviewTheme theme(colors);
+        bar.setTheme(colors);
+        view.setPalette(colors);
+        bar.updateHighlights();
+        const auto selections = view.extraSelections();
+        QCOMPARE(selections.size(), 2);
+        QCOMPARE(selections.first().format.background().color(), theme.match);
+        QCOMPARE(selections.last().format.background().color(), theme.currentMatch);
+        QCOMPARE(selections.first().format.foreground().color(), theme.matchText);
+        QCOMPARE(selections.last().format.foreground().color(), theme.currentMatchText);
+        QCOMPARE(bar.currentIndex(), 0);
+        QVERIFY(!bar.isSearching());
+        QCOMPARE(view.document()->toHtml(), html);
+    }
+    toggle->click();
+    QTRY_VERIFY(!bar.isSearching());
+    QCOMPARE(count->text(), QStringLiteral("无结果"));
+    QCOMPARE(count->foregroundRole(), QPalette::BrightText);
+    QVERIFY(view.extraSelections().isEmpty());
+    query(&bar)->clear();
+    QCOMPARE(count->foregroundRole(), QPalette::WindowText);
+    QCOMPARE(count->text(), QStringLiteral("0/0"));
+}
+
+void PreviewSearchTest::foldedTailDoesNotDelayHighlights()
+{
+    QWidget editor;
+    QTextEdit view;
+    view.setPlainText(QStringLiteral("needle\nneedle hidden\nneedle visible\nneedle hidden"));
+    auto *document = view.document();
+    for (const int index : {1, 3}) {
+        QTextBlock block = document->findBlockByNumber(index);
+        block.setVisible(false);
+        block.setLineCount(0);
+    }
+    document->markContentsDirty(0, document->characterCount());
+    view.show();
+    PreviewSearch bar;
+    bar.setSnapshot(&view, &editor, 1);
+    bar.openSearch();
+    setQuery(&bar, QStringLiteral("needle"));
+    QTRY_VERIFY(!bar.isSearching());
+    QCOMPARE(bar.matchCount(), 4);
+    QTRY_VERIFY(!view.extraSelections().isEmpty());
+    QVERIFY(!feedback(&bar).contains(QStringLiteral("排版中")));
+    QVERIFY(!document->lastBlock().isVisible());
+    QVERIFY(!document->findBlockByNumber(1).isVisible());
+    QCOMPARE(view.verticalScrollBar()->value(), 0);
+}
+
 void PreviewSearchTest::longDocument_data()
 {
     QTest::addColumn<int>("bytes");
@@ -786,15 +859,19 @@ void PreviewSearchTest::responsiveLayoutF3AndSelectionPrefill()
     QCoreApplication::processEvents();
     QVERIFY(s->width() >= 460);
     auto *nextBtn = s->findChild<QToolButton *>(QStringLiteral("NddMarkdownSearchNext"));
-    auto *caseBtn = s->findChild<QCheckBox *>(QStringLiteral("NddMarkdownSearchCase"));
+    auto *caseBtn = s->findChild<QToolButton *>(QStringLiteral("NddMarkdownSearchCase"));
     QVERIFY(nextBtn);
     QVERIFY(caseBtn);
     QVERIFY(qAbs(nextBtn->geometry().center().y() - query(s)->geometry().center().y()) <= 4);
 
     f.dock->resize(360, 480);
     QCoreApplication::processEvents();
-    QVERIFY(s->width() < 460);
+    QVERIFY(s->width() < 380);
     QVERIFY(nextBtn->geometry().top() >= query(s)->geometry().bottom());
+    QVERIFY(s->rect().contains(nextBtn->geometry()));
+    f.dock->resize(620, 480);
+    QTRY_VERIFY(qAbs(nextBtn->geometry().center().y() - query(s)->geometry().center().y()) <= 4);
+    QCOMPARE(query(s)->text(), QStringLiteral("needle"));
 }
 
 int main(int argc, char **argv)

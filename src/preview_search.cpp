@@ -1,13 +1,12 @@
 #include "preview_search.h"
+#include "preview_theme.h"
 #include "preview_ui.h"
 
 #include <QApplication>
-#include <QCheckBox>
 #include <QClipboard>
 #include <QContextMenuEvent>
 #include <QDropEvent>
 #include <QGridLayout>
-#include <QHBoxLayout>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QLabel>
@@ -23,7 +22,6 @@
 #include <QTextLayout>
 #include <QTimer>
 #include <QToolButton>
-#include <QVBoxLayout>
 
 #include <algorithm>
 #include <functional>
@@ -123,9 +121,12 @@ protected:
 PreviewSearch::PreviewSearch(QWidget *parent) : QWidget(parent)
 {
     setObjectName(QStringLiteral("NddMarkdownSearch"));
+    setAttribute(Qt::WA_StyledBackground);
     m_grid = new QGridLayout(this);
-    m_grid->setContentsMargins(8, 4, 8, 4);
-    m_grid->setHorizontalSpacing(6);
+    // Publish the new row height as soon as a narrow Dock wraps the controls.
+    m_grid->setSizeConstraint(QLayout::SetMinimumSize);
+    m_grid->setContentsMargins(8, 5, 8, 5);
+    m_grid->setHorizontalSpacing(4);
     m_grid->setVerticalSpacing(4);
     auto *query = new SearchQueryEdit(this);
     m_query = query;
@@ -133,12 +134,21 @@ PreviewSearch::PreviewSearch(QWidget *parent) : QWidget(parent)
     query->setPlaceholderText(tr("在预览中查找"));
     query->setAccessibleName(tr("预览搜索词"));
     query->setMinimumWidth(40);
+    query->setMinimumHeight(28);
     query->setClearButtonEnabled(true);
     query->multiline = [this]() { m_notice = tr("多行查询仅使用第一行"); updateUi(); };
-    m_case = new QCheckBox(tr("区分大小写"), this);
+    m_case = new QToolButton(this);
     m_case->setObjectName(QStringLiteral("NddMarkdownSearchCase"));
+    m_case->setMinimumSize(30, 28);
+    m_case->setCheckable(true);
+    m_case->setText(QStringLiteral("Aa"));
+    m_case->setFocusPolicy(Qt::StrongFocus);
+    m_case->setAccessibleName(tr("区分大小写"));
+    m_case->setToolTip(m_case->accessibleName());
     m_count = new QLabel(QStringLiteral("0/0"), this);
     m_count->setObjectName(QStringLiteral("NddMarkdownSearchCount"));
+    m_count->setAlignment(Qt::AlignCenter);
+    m_count->setMinimumWidth(46);
     auto button = [this](const QString &text, const QString &name) {
         auto *item = new QToolButton(this);
         item->setText(text);
@@ -155,7 +165,8 @@ PreviewSearch::PreviewSearch(QWidget *parent) : QWidget(parent)
     m_message->setObjectName(QStringLiteral("NddMarkdownSearchMessage"));
     m_message->setTextFormat(Qt::PlainText);
     m_message->setWordWrap(true);
-    m_singleRow = true; // Force initial layout setup in updateLayoutMode().
+    m_message->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    setTheme(palette());
     updateLayoutMode();
     connect(query, &QLineEdit::textChanged, this, [this](const QString &text) {
         m_notice.clear();
@@ -167,7 +178,7 @@ PreviewSearch::PreviewSearch(QWidget *parent) : QWidget(parent)
         }
         restart(false);
     });
-    connect(m_case, &QCheckBox::toggled, this, [this]() { m_notice.clear(); restart(false); });
+    connect(m_case, &QToolButton::toggled, this, [this]() { m_notice.clear(); restart(false); });
     connect(m_previous, &QToolButton::clicked, this, [this]() { navigate(-1); });
     connect(m_next, &QToolButton::clicked, this, [this]() { navigate(1); });
     connect(m_close, &QToolButton::clicked, this, &PreviewSearch::closeSearch);
@@ -338,38 +349,52 @@ void PreviewSearch::resizeEvent(QResizeEvent *event)
     updateLayoutMode();
 }
 
+void PreviewSearch::setTheme(const QPalette &colors)
+{
+    const PreviewTheme theme(colors);
+    const QString style = theme.buttonStyle() + theme.inputStyle() + QStringLiteral(
+        "QWidget#NddMarkdownSearch { background: %2; border-bottom: 1px solid %3; }"
+        "QLabel#NddMarkdownSearchMessage { color: %1; }")
+        .arg(theme.muted.name(), theme.panel.name(), theme.border.name());
+    if (styleSheet() != style) {
+        setStyleSheet(style);
+        ensurePolished();
+    }
+    setPalette(colors);
+    QPalette countPalette = colors;
+    countPalette.setColor(QPalette::WindowText, theme.muted);
+    countPalette.setColor(QPalette::BrightText, theme.error);
+    m_count->setPalette(countPalette);
+}
+
 void PreviewSearch::updateLayoutMode()
 {
-    if (!m_grid) return;
-    const bool single = width() >= 460;
+    const bool single = width() >= 380;
     if (single == m_singleRow && m_grid->count() > 0) return;
     m_singleRow = single;
     while (m_grid->count() > 0) {
         delete m_grid->takeAt(0);
     }
-    for (int col = 0; col < 6; ++col) {
-        m_grid->setColumnStretch(col, 0);
-    }
+    // Keep the controls near the search action in a wide Dock. Both layouts
+    // participate in normal layout flow so no match is hidden underneath.
+    m_grid->setColumnStretch(0, 1);
+    m_grid->setColumnStretch(1, single ? 8 : 0);
+    m_query->setMaximumWidth(single ? 224 : QWIDGETSIZE_MAX);
     if (single) {
-        m_grid->addWidget(m_query, 0, 0);
-        m_grid->addWidget(m_case, 0, 1);
-        m_grid->addWidget(m_count, 0, 2);
-        m_grid->addWidget(m_previous, 0, 3);
-        m_grid->addWidget(m_next, 0, 4);
-        m_grid->addWidget(m_close, 0, 5);
-        m_grid->setColumnStretch(0, 1);
-        m_grid->addWidget(m_message, 1, 0, 1, 6);
+        m_grid->addWidget(m_query, 0, 1);
+        m_grid->addWidget(m_case, 0, 2);
+        m_grid->addWidget(m_count, 0, 3);
     } else {
-        m_grid->addWidget(m_query, 0, 0, 1, 4);
-        m_grid->addWidget(m_case, 0, 4, 1, 2, Qt::AlignRight | Qt::AlignVCenter);
-        m_grid->addWidget(m_count, 1, 0, 1, 2);
-        m_grid->addWidget(m_previous, 1, 3);
-        m_grid->addWidget(m_next, 1, 4);
-        m_grid->addWidget(m_close, 1, 5);
-        m_grid->setColumnStretch(0, 1);
-        m_grid->setColumnStretch(2, 1);
-        m_grid->addWidget(m_message, 2, 0, 1, 6);
+        m_grid->addWidget(m_query, 0, 0, 1, 6);
+        m_grid->addWidget(m_case, 0, 6);
+        m_grid->addWidget(m_count, 1, 0, 1, 4, Qt::AlignLeft | Qt::AlignVCenter);
     }
+    const int controlsRow = single ? 0 : 1;
+    m_grid->addWidget(m_previous, controlsRow, 4);
+    m_grid->addWidget(m_next, controlsRow, 5);
+    m_grid->addWidget(m_close, controlsRow, 6);
+    m_grid->addWidget(m_message, controlsRow + 1, 0, 1, 7);
+    updateGeometry();
 }
 
 void PreviewSearch::stop(bool repaint)
@@ -546,7 +571,10 @@ void PreviewSearch::updateHighlights()
     // many unlaid blocks. Inspect existing public QTextLayout data without asking
     // for documentSize()/hitTest(): if the visible viewport region is already
     // laid out, highlight immediately; otherwise let Qt's layout timer advance.
-    const QTextBlock lastBlock = m_document->lastBlock();
+    // Folded code is searchable, but a hidden block will never acquire a line.
+    QTextBlock lastBlock = m_document->lastBlock();
+    while (lastBlock.isValid() && !lastBlock.isVisible())
+        lastBlock = lastBlock.previous();
     bool layoutReady = !lastBlock.isValid() || lastBlock.layout()->lineCount() > 0;
     if (!layoutReady) {
         QScrollBar *bar = m_view->verticalScrollBar();
@@ -554,6 +582,8 @@ void PreviewSearch::updateHighlights()
             static_cast<qreal>(m_view->viewport()->height());
         qreal laidBottom = 0.0;
         for (QTextBlock block = m_document->begin(); block.isValid(); block = block.next()) {
+            if (!block.isVisible())
+                continue;
             if (!block.layout() || block.layout()->lineCount() == 0) {
                 break;
             }
@@ -607,16 +637,15 @@ void PreviewSearch::updateHighlights()
         if (it->format.boolProperty(kSearchHighlightProperty)) it = selections.erase(it);
         else ++it;
     }
-    auto add = [this, &selections, &colors](int index, bool current) {
+    const PreviewTheme theme(colors);
+    auto add = [this, &selections, &theme](int index, bool current) {
         QTextEdit::ExtraSelection item;
         item.cursor = QTextCursor(m_document);
         item.cursor.setPosition(m_matches.at(index));
         item.cursor.setPosition(m_matches.at(index) + m_pattern.size(), QTextCursor::KeepAnchor);
         item.format.setProperty(kSearchHighlightProperty, true);
-        QColor background = colors.color(QPalette::Highlight);
-        if (!current) background.setAlpha(65);
-        item.format.setBackground(background);
-        item.format.setForeground(colors.color(current ? QPalette::HighlightedText : QPalette::Text));
+        item.format.setBackground(current ? theme.currentMatch : theme.match);
+        item.format.setForeground(current ? theme.currentMatchText : theme.matchText);
         selections.append(item);
     };
     for (int i = begin; i < end; ++i) if (i != m_current) add(i, false);
@@ -626,9 +655,12 @@ void PreviewSearch::updateHighlights()
 
 void PreviewSearch::updateUi()
 {
+    emit markersChanged();
     if (!m_open) return;
-    m_count->setText(m_searching ? tr("已找到 %1 · 计算中…").arg(m_matches.size())
-        : QStringLiteral("%1/%2").arg(m_current + 1).arg(m_matches.size()));
+    const bool noResult = !m_searching && usable() && !m_pattern.isEmpty() && m_matches.isEmpty();
+    m_count->setForegroundRole(noResult ? QPalette::BrightText : QPalette::WindowText);
+    m_count->setText(m_searching ? tr("查找中 %1").arg(m_matches.size())
+        : noResult ? tr("无结果") : QStringLiteral("%1/%2").arg(m_current + 1).arg(m_matches.size()));
     m_previous->setEnabled(!m_searching && usable() && !m_matches.isEmpty());
     m_next->setEnabled(m_previous->isEnabled());
     QStringList messages;
@@ -637,7 +669,7 @@ void PreviewSearch::updateUi()
              m_status.displayedVersion == m_version && m_status.contentVersion != m_version)
         messages.append(tr("待刷新 · 搜索当前展示的旧快照"));
     if (m_matches.size() > kHighlightLimit)
-        messages.append(tr("完整计数；仅高亮阅读位置附近的结果和当前项（最多 %1 项）").arg(kHighlightLimit));
+        messages.append(tr("完整计数，仅高亮当前项和附近结果（最多 %1 处）").arg(kHighlightLimit));
     if (m_waitingForLayout) messages.append(tr("正文排版中，高亮稍后显示"));
     if (!m_notice.isEmpty()) messages.append(m_notice);
     m_message->setText(messages.join(QStringLiteral(" · ")));

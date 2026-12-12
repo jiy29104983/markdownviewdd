@@ -1,14 +1,17 @@
 #include "code_block_index.h"
 #include "code_block_tools.h"
+#include "document_style.h"
 #include "host_adapter.h"
 #include "markdown_preview_dock.h"
 #include "preview_controller.h"
 #include "preview_search.h"
+#include "preview_theme.h"
 #include <QAction>
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
 #include <QClipboard>
 #include <QContextMenuEvent>
+#include <QLabel>
 #include <QWheelEvent>
 #include <QDir>
 #include <QLineEdit>
@@ -22,6 +25,7 @@
 #include <QTextEdit>
 #include <QTextLayout>
 #include <QTextFrame>
+#include <QTextTable>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QtTest>
@@ -118,17 +122,35 @@ struct Fixture
     QTextEdit *preview() { return adapter.cache.value(tabs->currentWidget()).preview; }
 };
 CodeBlockTools *tools(Fixture &f) { return f.dock->findChild<CodeBlockTools *>(); }
-QPointer<QToolButton> copyButton(Fixture &f, int ordinal = 0)
+QPointer<QToolButton> headerButton(Fixture &f, const QString &name, int ordinal)
 {
     // Layout creates and retires buttons asynchronously; callers wait for their
     // required state without processing events inside this lookup.
     if (!f.preview())
         return nullptr;
-    const auto buttons = f.preview()->findChildren<QToolButton *>(QStringLiteral("NddMarkdownCopyCode"));
+    const auto buttons = f.preview()->findChildren<QToolButton *>(name);
     for (auto i = buttons.crbegin(); i != buttons.crend(); ++i) {
         if ((*i)->property("codeBlockOrdinal").toInt() == ordinal &&
             (*i)->parentWidget() && (*i)->parentWidget()->isEnabled())
             return *i;
+    }
+    return nullptr;
+}
+QPointer<QToolButton> copyButton(Fixture &f, int ordinal = 0)
+{
+    return headerButton(f, QStringLiteral("NddMarkdownCopyCode"), ordinal);
+}
+QPointer<QToolButton> foldButton(Fixture &f, int ordinal = 0)
+{
+    return headerButton(f, QStringLiteral("NddMarkdownCodeFoldButton"), ordinal);
+}
+QMenu *openContextMenu(Fixture &f)
+{
+    QContextMenuEvent context(QContextMenuEvent::Keyboard, QPoint(), QPoint());
+    QCoreApplication::sendEvent(f.preview(), &context);
+    for (auto *menu : tools(f)->findChildren<QMenu *>()) {
+        if (menu->isVisible())
+            return menu;
     }
     return nullptr;
 }
@@ -157,7 +179,16 @@ private slots:
     void contextMenuAndReentrantClipboard();
     void screenshots();
     void attachedButtonsFollowLayout();
+    void codeHeaderTracksThemeChanges();
+    void exportOmitsHeadingAndTableTools();
+    void lineNumbersStayOutsideDocument();
+    void cardKeepsLongLinesUncovered();
     void attachedButtonsVirtualized();
+    void emptyFenceMenuScalesWithDocument();
+    void adjacentBlocksKeepBoundaries();
+    void foldedBlocksKeepSearchAndSelection();
+    void foldedBlocksStayWithSnapshot();
+    void emptyFenceLeavesTableMenuAccessible();
     void codeBlockMarginsAndSafeHtmlTolerance();
 
 private:
@@ -336,9 +367,8 @@ void CodeBlockTest::clipboardAndKeyboard()
     button->setFocus();
     QTest::keyClick(button, Qt::Key_Space);
     QCOMPARE(copied, QStringLiteral("  a\tb\n\n[]*\n"));
-    QContextMenuEvent context(QContextMenuEvent::Keyboard, QPoint(), QPoint());
-    QCoreApplication::sendEvent(f.preview(), &context);
-    auto *menu = code->findChild<QMenu *>();
+    QCOMPARE(button->palette().color(QPalette::WindowText), PreviewTheme(f.preview()->palette()).success);
+    auto *menu = openContextMenu(f);
     QVERIFY(menu);
     QVERIFY(menu->actions().last()->text().contains(QStringLiteral("空代码块")));
     menu->actions().last()->trigger();
@@ -417,6 +447,7 @@ void CodeBlockTest::failureAndInvalidation()
     code->setClipboardWriter([](const QString &) { return false; });
     QVERIFY(!code->copyBlock(0));
     QTRY_VERIFY(feedback(f).contains(QStringLiteral("失败")));
+    QCOMPARE(copyButton(f)->palette().color(QPalette::WindowText), PreviewTheme(f.preview()->palette()).error);
     f.adapter.readable = false;
     f.refresh();
     QVERIFY(!code->records().first().reliable);
@@ -464,7 +495,15 @@ void CodeBlockTest::wrapStyleSearchAndExport()
             QVERIFY(block.layout()->lineCount() > 1);
         else {
             QCOMPARE(block.layout()->lineCount(), 1);
-            QVERIFY(f.preview()->horizontalScrollBar()->maximum() > 0);
+            auto *horizontal = f.preview()->horizontalScrollBar();
+            QVERIFY(horizontal->maximum() > 0);
+            horizontal->setValue(horizontal->maximum());
+            QPointer<QToolButton> copy;
+            QTRY_VERIFY((copy = copyButton(f)) && copy->isVisible() &&
+                        f.preview()->viewport()->rect().contains(copy->parentWidget()->geometry()));
+            QVERIFY(copy->parentWidget()->geometry().bottom() <
+                    f.preview()->cursorRect(QTextCursor(block)).top());
+            horizontal->setValue(0);
         }
         QCOMPARE(f.preview()->textCursor().selectedText(), selected);
         QCOMPARE(code->records().first().text, expected);
@@ -482,9 +521,13 @@ void CodeBlockTest::wrapStyleSearchAndExport()
     dark.setColor(QPalette::Base, Qt::black);
     dark.setColor(QPalette::Text, Qt::white);
     f.dock->setPalette(dark);
-    QTest::qWait(80);
+    QTRY_COMPARE(f.preview()->palette().color(QPalette::Base), QColor(Qt::black));
     QVERIFY(!code->records().isEmpty());
     QCOMPARE(code->records().first().text, expected);
+    QPointer<QToolButton> headerCopy;
+    QTRY_VERIFY((headerCopy = copyButton(f)) && headerCopy->isVisible() &&
+                headerCopy->parentWidget()->palette().color(QPalette::AlternateBase) ==
+                f.preview()->palette().color(QPalette::AlternateBase));
     QString copied;
     code->setClipboardWriter([&](const QString &text) { copied = text; return true; });
     QVERIFY(code->copyBlock(0));
@@ -524,10 +567,9 @@ void CodeBlockTest::contextMenuAndReentrantClipboard()
     QTextCursor cursor(f.preview()->document());
     cursor.setPosition(code->records().at(1).position);
     f.preview()->setTextCursor(cursor);
-    QContextMenuEvent context(QContextMenuEvent::Keyboard, QPoint(), QPoint());
-    QCoreApplication::sendEvent(f.preview(), &context);
-    QPointer<QMenu> menu = code->findChild<QMenu *>();
+    QPointer<QMenu> menu = openContextMenu(f);
     QVERIFY(menu);
+    QVERIFY(!menu->findChild<QAction *>(QStringLiteral("NddMarkdownViewCode")));
     QPointer<QAction> action = menu->actions().last();
     QVERIFY(action->text().contains(QStringLiteral("js")));
     action->trigger();
@@ -562,21 +604,33 @@ void CodeBlockTest::attachedButtonsFollowLayout()
     QPointer<QToolButton> second;
     QTRY_VERIFY((first = copyButton(f, 0)) && (second = copyButton(f, 1)) &&
                 first->isVisible() && second->isVisible());
+    auto *status = f.dock->findChild<QWidget *>(QStringLiteral("NddMarkdownStatusRow"));
+    QVERIFY(status && !status->findChild<QToolButton *>(QStringLiteral("NddMarkdownCopyCode")));
+    QVERIFY(!f.dock->findChild<QToolButton *>(QStringLiteral("NddMarkdownCodeSelector")));
+    for (int i = 0; i < 2; ++i) {
+        auto *header = copyButton(f, i)->parentWidget();
+        QCOMPARE(header->objectName(), QStringLiteral("NddMarkdownCodeHeader"));
+        QCOMPARE(header->parentWidget(), f.preview()->viewport());
+        auto *label = header->findChild<QLabel *>(QStringLiteral("NddMarkdownCodeLanguage"));
+        QVERIFY(label && label->isVisible());
+        QCOMPARE(label->text(), code->records().at(i).language);
+        const auto fold = foldButton(f, i);
+        QVERIFY(!fold || !fold->isVisible() || !fold->isEnabled());
+    }
     QString copied;
     code->setClipboardWriter([&](const QString &text) { copied = text; return true; });
     QTest::mouseClick(second, Qt::LeftButton);
     QCOMPARE(copied, QStringLiteral("second\n"));
     QTest::mouseClick(first, Qt::LeftButton);
     QCOMPARE(copied, QStringLiteral("first\n"));
-    QVERIFY(first->parentWidget()->parentWidget() == f.preview()->viewport());
     const auto record = code->records().first();
     QTextCursor cursor(f.preview()->document());
     cursor.setPosition(record.position);
     const QRect textRect = f.preview()->cursorRect(cursor);
     QVERIFY(first->parentWidget()->geometry().bottom() < textRect.top());
     const QString exported = CodeBlockTools::htmlForExport(f.preview()->document());
-    QVERIFY(!exported.contains(QStringLiteral("margin-top:34px")));
-    QVERIFY(!exported.contains(QStringLiteral("margin-top:28px")));
+    QVERIFY(!exported.contains(QStringLiteral("margin-top:%1px").arg(
+        CodeBlockTools::BlockMargin + CodeBlockTools::HeaderHeight)));
     const int oldRight = first->parentWidget()->geometry().right();
     f.window.resize(1400, 650);
     f.window.resizeDocks({f.dock}, {720}, Qt::Horizontal);
@@ -588,15 +642,182 @@ void CodeBlockTest::attachedButtonsFollowLayout()
     QCOMPARE(cursor.blockFormat().topMargin(), margin);
     QCOMPARE(CodeBlockTools::htmlForExport(f.preview()->document()).count(QStringLiteral("first")), 1);
     QPointer<QToolButton> old = first;
+    QTest::mousePress(old, Qt::LeftButton);
+    copied.clear();
     f.refresh();
-    if (old)
+    if (old) {
         QVERIFY(!old->isVisible() && !old->isEnabled());
+        QTest::mouseRelease(old, Qt::LeftButton);
+    }
+    QVERIFY(copied.isEmpty());
     QTRY_VERIFY((first = copyButton(f, 0)) && first->isVisible());
     f.editor->setPlainText(QStringLiteral("ordinary paragraph\n\nanother paragraph"));
     f.refresh();
     QVERIFY(tools(f)->records().isEmpty());
     QCOMPARE(f.preview()->document()->rootFrame()->frameFormat().topMargin(),
              f.preview()->document()->documentMargin());
+}
+
+void CodeBlockTest::codeHeaderTracksThemeChanges()
+{
+    Fixture f(QStringLiteral("```python\nfirst\nsecond\n```"));
+    f.dock->findChild<QAction *>(QStringLiteral("NddMarkdownOutlineVisible"))->setChecked(false);
+    f.window.resizeDocks({f.dock}, {600}, Qt::Horizontal);
+    QTRY_VERIFY(copyButton(f) && copyButton(f)->isVisible());
+    QPointer<QWidget> header = copyButton(f)->parentWidget();
+    for (const auto &name : {QStringLiteral("light"), QStringLiteral("dark"),
+                             QStringLiteral("warm"), QStringLiteral("light")}) {
+        f.dock->findChild<QAction *>(QStringLiteral("NddMarkdownTheme_") + name)->trigger();
+        const auto theme = PreviewTheme::paletteFor(f.dock->palette(), name);
+        QTRY_COMPARE(f.preview()->palette().color(QPalette::Base), theme.color(QPalette::Base));
+        QTRY_VERIFY(header && header->isVisible() &&
+                    header->palette().color(QPalette::AlternateBase) == theme.color(QPalette::AlternateBase));
+        const auto image = header->grab().toImage();
+        const auto background = image.pixelColor(image.rect().center());
+        QCOMPARE(background.lightness() < 128, name == QLatin1String("dark"));
+    }
+}
+
+void CodeBlockTest::exportOmitsHeadingAndTableTools()
+{
+    // Isolate both cases from root reading margins and other decorations.
+    QTextDocument heading;
+    QTextCursor headingCursor(&heading);
+    QTextBlockFormat format;
+    format.setHeadingLevel(2);
+    format.setRightMargin(DocumentStyle::HeadingToolWidth);
+    headingCursor.setBlockFormat(format);
+    headingCursor.insertText(QStringLiteral("Title"));
+    QVERIFY(heading.toHtml().contains(QStringLiteral("margin-right:28px")));
+    QVERIFY(!CodeBlockTools::htmlForExport(&heading).contains(QStringLiteral("margin-right:28px")));
+    QCOMPARE(heading.begin().blockFormat().rightMargin(), 28.0);
+
+    QTextDocument cells;
+    QTextTableFormat tableFormat;
+    tableFormat.setTopMargin(DocumentStyle::TableToolHeight);
+    auto *table = QTextCursor(&cells).insertTable(1, 1, tableFormat);
+    table->cellAt(0, 0).firstCursorPosition().insertText(QStringLiteral("Cell"));
+    QVERIFY(cells.toHtml().contains(QStringLiteral("margin-top:32px")));
+    const auto html = CodeBlockTools::htmlForExport(&cells);
+    QVERIFY(!html.contains(QStringLiteral("margin-top:32px")));
+    QVERIFY(html.contains(QStringLiteral("Cell")));
+    QCOMPARE(table->format().topMargin(), 32.0);
+}
+
+void CodeBlockTest::lineNumbersStayOutsideDocument()
+{
+    Fixture f(QStringLiteral("```cpp\nfirst line\n\nlast line\n```\n\n```cpp\nnext\n```"));
+    auto *numbers = f.dock->findChild<QAction *>(QStringLiteral("NddMarkdownCodeLineNumbers"));
+    QVERIFY(numbers && !numbers->isChecked());
+    f.dock->findChild<QAction *>(QStringLiteral("NddMarkdownOutlineVisible"))->setChecked(false);
+    f.window.resizeDocks({f.dock}, {640}, Qt::Horizontal);
+    auto *view = f.preview();
+    auto *doc = view->document();
+    auto *cards = view->viewport()->findChild<QWidget *>(QStringLiteral("NddMarkdownCodeCards"));
+    QVERIFY(cards && cards->testAttribute(Qt::WA_TransparentForMouseEvents));
+    QTRY_VERIFY(cards->isVisible() && cards->size() == view->viewport()->size() && cards->width() >= 410);
+    QTRY_VERIFY(copyButton(f) && copyButton(f, 1));
+    auto *header = copyButton(f)->parentWidget();
+    auto *count = header->findChild<QLabel *>(QStringLiteral("NddMarkdownCodeLineCount"));
+    QVERIFY(count && count->isVisible());
+    QCOMPARE(count->text(), QStringLiteral("3 行"));
+    const auto first = doc->begin();
+    const auto gutter = [&]() { return first.blockFormat().intProperty(CodeBlockTools::LineGutterProperty); };
+    QCOMPARE(gutter(), 0);
+    const int x = view->cursorRect(QTextCursor(first)).left();
+    QVERIFY(header->x() < x);
+    const auto html = CodeBlockTools::htmlForExport(doc);
+    const auto text = doc->toPlainText();
+    const int reads = f.adapter.reads;
+    const int renders = f.adapter.renders;
+    view->setTextCursor(doc->find(QStringLiteral("last line")));
+    numbers->setChecked(true);
+    QTRY_VERIFY(gutter() > 0);
+    QVERIFY(view->cursorRect(QTextCursor(first)).left() > x);
+    QCOMPARE(view->textCursor().selectedText(), QStringLiteral("last line"));
+    QCOMPARE(doc->toPlainText(), text);
+    QCOMPARE(CodeBlockTools::htmlForExport(doc), html);
+    QVERIFY(doc->find(QStringLiteral("3")).isNull());
+    QString copied;
+    tools(f)->setClipboardWriter([&](const QString &value) { copied = value; return true; });
+    QVERIFY(tools(f)->copyBlock(0));
+    QCOMPARE(copied, QStringLiteral("first line\n\nlast line\n"));
+    foldButton(f)->click();
+    QTRY_VERIFY(!count->isVisible());
+    QVERIFY(!first.next().isVisible());
+    f.window.resizeDocks({f.dock}, {320}, Qt::Horizontal);
+    QTRY_COMPARE(gutter(), 0);
+    QVERIFY(numbers->isChecked());
+    f.window.resizeDocks({f.dock}, {640}, Qt::Horizontal);
+    QTRY_VERIFY(gutter() > 0);
+    QVERIFY(!first.next().isVisible());
+    foldButton(f)->click();
+    QTRY_VERIFY(first.next().isVisible() && count->isVisible());
+    numbers->setChecked(false);
+    QTRY_COMPARE(gutter(), 0);
+    QCOMPARE(f.adapter.reads, reads);
+    QCOMPARE(f.adapter.renders, renders);
+}
+
+void CodeBlockTest::cardKeepsLongLinesUncovered()
+{
+    Fixture f(QStringLiteral("```cpp\nshort\n") + QString(160, QLatin1Char('M')) +
+              QStringLiteral("\nlast\n```"));
+    f.dock->findChild<QAction *>(QStringLiteral("NddMarkdownOutlineVisible"))->setChecked(false);
+    f.dock->findChild<QAction *>(QStringLiteral("NddMarkdownCodeLineNumbers"))->setChecked(true);
+    f.window.resizeDocks({f.dock}, {560}, Qt::Horizontal);
+    auto *view = f.preview();
+    auto *cards = view->viewport()->findChild<QWidget *>(QStringLiteral("NddMarkdownCodeCards"));
+    const auto line = view->document()->begin().next();
+    QTRY_VERIFY(copyButton(f) && cards && cards->isVisible() && cards->size() == view->viewport()->size() &&
+                line.blockFormat().intProperty(CodeBlockTools::LineGutterProperty) > 0 &&
+                line.layout()->lineCount() > 1);
+    const auto capture = [cards]() {
+        QImage image(cards->size(), QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        cards->render(&image, QPoint(), QRegion(), QWidget::RenderFlags());
+        return image;
+    };
+    // Compare the same narrow strip of the gutter on two visual lines of
+    // one paragraph. Sample inside each line to avoid fractional leading.
+    const auto numbersFollowWrap = [&]() {
+        if (!copyButton(f) || line.layout()->lineCount() < 2)
+            return false;
+        const auto image = capture();
+        const int left = copyButton(f)->parentWidget()->x();
+        const int gutter = line.blockFormat().intProperty(CodeBlockTools::LineGutterProperty);
+        const auto row = view->cursorRect(QTextCursor(line));
+        const int second = row.top() + qRound(line.layout()->lineAt(1).y() - line.layout()->lineAt(0).y());
+        if (row.top() < 0 || second + row.height() > image.height())
+            return false;
+        const auto numbered = [&](int top) {
+            for (int y = top + row.height() / 4; y < top + 3 * row.height() / 4; ++y)
+                for (int x = left + 4; x < left + gutter - 4; ++x)
+                    if (image.pixel(x, y) != image.pixel(left + 3, y))
+                        return true;
+            return false;
+        };
+        return numbered(row.top()) && !numbered(second);
+    };
+    QTRY_VERIFY(numbersFollowWrap());
+    const int left = copyButton(f)->parentWidget()->x();
+    f.dock->findChild<QAction *>(QStringLiteral("NddMarkdownCodeWrap"))->setChecked(false);
+    auto *horizontal = view->horizontalScrollBar();
+    QTRY_VERIFY(horizontal->maximum() > 0 && line.layout()->lineCount() == 1);
+    horizontal->triggerAction(QAbstractSlider::SliderToMaximum);
+    // The shorter first row must not determine the right edge of later rows.
+    const int y = view->cursorRect(QTextCursor(line)).center().y();
+    const auto visible = [&]() {
+        const auto image = capture();
+        const int end = image.width() - left - qRound(line.blockFormat().rightMargin());
+        if (y < 0 || y >= image.height() || qAlpha(image.pixel(image.width() - left - 3, y)) == 0)
+            return false;
+        for (int x = 0; x < end - 1; ++x)
+            if (qAlpha(image.pixel(x, y)) != 0)
+                return false;
+        return true;
+    };
+    QTRY_VERIFY(visible());
 }
 
 void CodeBlockTest::attachedButtonsVirtualized()
@@ -620,8 +841,201 @@ void CodeBlockTest::attachedButtonsVirtualized()
     tools(f)->setClipboardWriter([&](const QString &text) { copied = text; return true; });
     QTest::mouseClick(last, Qt::LeftButton);
     QCOMPARE(copied, QStringLiteral("line 99\n"));
+    f.preview()->verticalScrollBar()->setValue(0);
+    QTRY_VERIFY((initial = copyButton(f, 0)) && initial->isVisible());
+    QVERIFY(!copyButton(f, 99));
+    QTest::mouseClick(initial, Qt::LeftButton);
+    QCOMPARE(copied, QStringLiteral("line 0\n"));
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QVERIFY(f.preview()->findChildren<QToolButton *>(QStringLiteral("NddMarkdownCopyCode")).size() < 12);
+}
+
+void CodeBlockTest::emptyFenceMenuScalesWithDocument()
+{
+    Fixture f(QStringLiteral("```\n```\n\n").repeated(100));
+    QString copied = QStringLiteral("unchanged");
+    tools(f)->setClipboardWriter([&](const QString &text) { copied = text; return true; });
+    auto *menu = openContextMenu(f);
+    QVERIFY(menu && menu->actions().size() < 24);
+    auto *group = menu->actions().last()->menu();
+    QVERIFY(group && group->isEmpty());
+    group->popup(QPoint());
+    QVERIFY(!group->isEmpty());
+    QVERIFY(group->actions().last()->text().contains(QStringLiteral("100")));
+    group->actions().last()->trigger();
+    QCOMPARE(copied, QString());
+    group->close();
+    menu->close();
+}
+
+void CodeBlockTest::adjacentBlocksKeepBoundaries()
+{
+    Fixture f(QStringLiteral("```cpp\na\n```\n```cpp\nb\n```\n"));
+    auto *code = tools(f);
+    auto *document = f.preview()->document();
+    QCOMPARE(code->records().size(), 2);
+    for (int pass = 0; pass < 2; ++pass) {
+        if (pass)
+            f.dock->findChild<QAction *>(QStringLiteral("NddMarkdownCodeWrap"))->toggle();
+        for (int ordinal = 0; ordinal < code->records().size(); ++ordinal) {
+            const auto &record = code->records().at(ordinal);
+            const QTextBlock first = document->findBlock(record.position);
+            const QTextBlock last = document->findBlock(record.endPosition - 1);
+            QVERIFY(first.blockFormat().boolProperty(CodeBlockTools::BlockStartProperty));
+            QPointer<QToolButton> copy;
+            QTRY_VERIFY((copy = copyButton(f, ordinal)) && copy->isVisible());
+            const auto header = copy->parentWidget()->geometry();
+            QVERIFY(header.top() >= 0);
+            QVERIFY(header.bottom() < f.preview()->cursorRect(QTextCursor(first)).top());
+            if (ordinal) {
+                const auto previous = document->findBlock(code->records().at(ordinal - 1).position);
+                QVERIFY(f.preview()->cursorRect(QTextCursor(previous)).bottom() < header.top());
+            }
+            QCOMPARE(first.blockFormat().bottomMargin(), 0.0);
+            QVERIFY(last.blockFormat().boolProperty(CodeBlockTools::TerminalPaddingProperty));
+            QCOMPARE(last.blockFormat().topMargin(), 0.0);
+            QCOMPARE(last.blockFormat().bottomMargin(), 8.0);
+            QCOMPARE(last.blockFormat().lineHeightType(), int(QTextBlockFormat::SingleHeight));
+            QCOMPARE(last.charFormat().fontPointSize(), 4.0);
+        }
+    }
+    QCOMPARE(document->rootFrame()->frameFormat().topMargin(),
+             document->documentMargin() + CodeBlockTools::HeaderHeight);
+    const QString exported = CodeBlockTools::htmlForExport(document);
+    QVERIFY(!exported.contains(QStringLiteral("font-size:4pt")));
+    QVERIFY(!exported.contains(QStringLiteral("margin-top:%1px").arg(
+        CodeBlockTools::BlockMargin + CodeBlockTools::HeaderHeight)));
+}
+
+void CodeBlockTest::foldedBlocksKeepSearchAndSelection()
+{
+    Fixture f(QStringLiteral("```cpp\nint main() {\n\n\treturn needle;\n}\n```\n"
+                             "```cpp\nnext\n```"));
+    auto *code = tools(f);
+    auto *doc = f.preview()->document();
+    const auto record = code->records().first();
+    const auto next = doc->findBlock(code->records().at(1).position);
+    const auto first = doc->findBlock(record.position);
+    const auto hidden = doc->find(QStringLiteral("needle"));
+    const auto terminal = doc->findBlock(record.endPosition - 1);
+    const qreal height = doc->size().height();
+    const int reads = f.adapter.reads;
+    const int renders = f.adapter.renders;
+    const QString text = doc->toPlainText();
+    const auto html = f.dock->htmlSnapshotFor(f.editor, record.version);
+    const int revision = doc->revision();
+    f.preview()->setTextCursor(hidden);
+    QSignalSpy folded(code, &CodeBlockTools::foldChanged);
+    QPointer<QToolButton> fold;
+    QTRY_VERIFY((fold = foldButton(f)) && fold->isVisible());
+    QVERIFY(fold->accessibleName().contains(QStringLiteral("折叠")));
+    QPointer<QToolButton> second;
+    QTRY_VERIFY((second = copyButton(f, 1)) && second->isVisible());
+    const int secondTop = second->parentWidget()->geometry().top();
+    QTest::mouseClick(fold, Qt::LeftButton);
+    QCOMPARE(folded.count(), 1);
+    QVERIFY(first.isVisible() && terminal.isVisible() && next.isVisible());
+    QVERIFY(!first.next().isVisible() && !hidden.block().isVisible());
+    QCOMPARE(hidden.block().lineCount(), 0);
+    QVERIFY(doc->size().height() < height);
+    QCOMPARE(f.preview()->textCursor().selectedText(), QStringLiteral("needle"));
+    QTRY_VERIFY((fold = foldButton(f)) && fold->accessibleName().contains(QStringLiteral("展开")));
+    auto *language = fold->parentWidget()->findChild<QLabel *>(QStringLiteral("NddMarkdownCodeLanguage"));
+    QVERIFY(language && language->text().contains(QStringLiteral("已折叠 3 行")));
+    QTRY_VERIFY((second = copyButton(f, 1)) && second->isVisible() &&
+                second->parentWidget()->geometry().top() < secondTop);
+    QVERIFY(second->parentWidget()->geometry().bottom() < f.preview()->cursorRect(QTextCursor(next)).top());
+    QCOMPARE(doc->revision(), revision);
+    QCOMPARE(doc->toPlainText(), text);
+    QCOMPARE(f.dock->htmlSnapshotFor(f.editor, record.version), html);
+    QString copied;
+    code->setClipboardWriter([&](const QString &value) { copied = value; return true; });
+    second->click();
+    QCOMPARE(copied, QStringLiteral("next\n"));
+    QPointer<QToolButton> copy;
+    QTRY_VERIFY((copy = copyButton(f)) && copy->isVisible());
+    copy->click();
+    QCOMPARE(copied, QStringLiteral("int main() {\n\n\treturn needle;\n}\n"));
+
+    auto *search = f.dock->findChild<PreviewSearch *>();
+    search->openSearch();
+    auto *query = search->findChild<QLineEdit *>();
+    query->setText(QStringLiteral("return"));
+    QTRY_VERIFY(!search->isSearching() && search->matchCount() == 1);
+    QVERIFY(!hidden.block().isVisible()); // Typing and counting must not unfold text.
+    QTest::keyClick(query, Qt::Key_Return);
+    QTRY_VERIFY(hidden.block().isVisible());
+    QVERIFY(first.next().isVisible());
+    QTRY_VERIFY((fold = foldButton(f)) && fold->accessibleName().contains(QStringLiteral("折叠")));
+    QCOMPARE(fold->parentWidget()->findChild<QLabel *>(QStringLiteral("NddMarkdownCodeLanguage"))->text(),
+             QStringLiteral("cpp"));
+    QCOMPARE(f.preview()->textCursor().selectedText(), QStringLiteral("needle"));
+    QCOMPARE(doc->toPlainText(), text);
+    QCOMPARE(f.dock->htmlSnapshotFor(f.editor, record.version), html);
+    QCOMPARE(f.adapter.reads, reads);
+    QCOMPARE(f.adapter.renders, renders);
+}
+
+void CodeBlockTest::foldedBlocksStayWithSnapshot()
+{
+    Fixture f(QStringLiteral("```python\n\nfirst\nsecond\n```"));
+    auto *code = tools(f);
+    auto *doc = f.preview()->document();
+    const auto first = doc->find(QStringLiteral("first"));
+    const auto hidden = doc->find(QStringLiteral("second"));
+    f.preview()->setTextCursor(first);
+    auto *contextMenu = openContextMenu(f);
+    QVERIFY(contextMenu);
+    auto *toggle = contextMenu->findChild<QAction *>(QStringLiteral("NddMarkdownToggleCodeFold"));
+    QVERIFY(toggle);
+    toggle->trigger();
+    contextMenu->close();
+    QVERIFY(first.block().isVisible());
+    QVERIFY(!hidden.block().isVisible());
+    f.dock->findChild<QAction *>(QStringLiteral("NddMarkdownCodeWrap"))->toggle();
+    QVERIFY(!hidden.block().isVisible());
+
+    f.controller->setRefreshMode(RefreshMode::Manual);
+    f.add(QStringLiteral("```js\nother\nvisible\n```"));
+    f.tabs->setCurrentIndex(1);
+    f.refresh();
+    QVERIFY(f.preview()->document()->find(QStringLiteral("visible")).block().isVisible());
+    f.tabs->setCurrentIndex(0);
+    QTRY_VERIFY(!code->records().isEmpty() && code->records().first().editor == f.editor);
+    QVERIFY(!hidden.block().isVisible());
+    QPointer<QToolButton> fold;
+    QTRY_VERIFY((fold = foldButton(f)) && fold->accessibleName().contains(QStringLiteral("展开")));
+    auto *menu = openContextMenu(f);
+    QVERIFY(menu);
+    auto *expand = menu->findChild<QAction *>(QStringLiteral("NddMarkdownToggleCodeFold"));
+    QVERIFY(expand && expand->text().contains(QStringLiteral("展开")));
+    expand->trigger();
+    menu->close();
+    QVERIFY(hidden.block().isVisible());
+    menu = openContextMenu(f);
+    QVERIFY(menu);
+    QPointer<QAction> oldFold = menu->findChild<QAction *>(QStringLiteral("NddMarkdownToggleCodeFold"));
+    QVERIFY(oldFold);
+    oldFold->trigger();
+    QVERIFY(!hidden.block().isVisible());
+    f.editor->setPlainText(QStringLiteral("```cpp\nfirst\nrefreshed\n```"));
+    f.refresh();
+    if (oldFold)
+        oldFold->trigger();
+    QVERIFY(f.preview()->document()->find(QStringLiteral("refreshed")).block().isVisible());
+    QTRY_VERIFY((fold = foldButton(f)) && fold->accessibleName().contains(QStringLiteral("折叠")));
+}
+
+void CodeBlockTest::emptyFenceLeavesTableMenuAccessible()
+{
+    Fixture f(QStringLiteral("```\n```\n\n| Name | Count |\n|---|---|\n| Row | 1 |"));
+    QVERIFY(!tools(f)->records().isEmpty());
+    f.preview()->setTextCursor(f.preview()->document()->find(QStringLiteral("Row")));
+    QContextMenuEvent context(QContextMenuEvent::Keyboard, QPoint(), QPoint());
+    QCoreApplication::sendEvent(f.preview()->viewport(), &context);
+    auto *menu = f.preview()->findChild<QMenu *>(QStringLiteral("NddMarkdownAssetMenu"));
+    QVERIFY(menu && menu->findChild<QAction *>(QStringLiteral("NddMarkdownViewTable")));
+    menu->close();
 }
 
 void CodeBlockTest::codeBlockMarginsAndSafeHtmlTolerance()
@@ -653,7 +1067,7 @@ void CodeBlockTest::codeBlockMarginsAndSafeHtmlTolerance()
     QCOMPARE(b3.blockFormat().bottomMargin(), 0.0);
     QVERIFY(b4.text().isEmpty());
     QVERIFY(b4.blockFormat().hasProperty(CodeBlockTools::TerminalPaddingProperty));
-    QCOMPARE(b4.blockFormat().bottomMargin(), 6.0);
+    QCOMPARE(b4.blockFormat().bottomMargin(), 8.0);
     QCOMPARE(b4.charFormat().fontPointSize(), 4.0);
     auto *wrap = f.dock->findChild<QAction *>(QStringLiteral("NddMarkdownCodeWrap"));
     wrap->toggle();
@@ -674,6 +1088,7 @@ void CodeBlockTest::screenshots()
                                       "```json\n{\n  \"theme\": \"dark\",\n  \"copy\": true\n}\n```\n\n"
                                       "```bash\ngit status --short\n````\n"));
         visual.dock->findChild<QAction *>(QStringLiteral("NddMarkdownOutlineVisible"))->setChecked(false);
+        visual.dock->findChild<QAction *>(QStringLiteral("NddMarkdownCodeLineNumbers"))->setChecked(true);
         visual.window.resizeDocks({visual.dock}, {540}, Qt::Horizontal);
         QTest::qWait(80);
         QVERIFY(QDir().mkpath(directory));

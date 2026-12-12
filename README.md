@@ -4,18 +4,19 @@
 
 在 [notepad--](https://gitee.com/cxasm/notepad--) 中打开 Markdown 文件，按 **`Ctrl+Shift+M`** 就可以在侧栏查看排版效果。点击大纲跳转到章节，选中预览文字按 `Ctrl+F` 查找，写完后可以导出带图片的 HTML。
 
-[下载 Windows x64 插件](https://github.com/jiy29104983/markdownviewdd/releases/latest) · [v0.2.12 版本说明](docs/releases/v0.2.12.md) · [使用指南](docs/usage.md) · [问题反馈](https://github.com/jiy29104983/markdownviewdd/issues)
+[下载 Windows x64 插件](https://github.com/jiy29104983/markdownviewdd/releases/latest) · [v0.3.0 版本说明](docs/releases/v0.3.0.md) · [使用指南](docs/usage.md) · [问题反馈](https://github.com/jiy29104983/markdownviewdd/issues)
 
-[![左侧编辑一篇介绍阅读时长计算的 Markdown，右侧显示标题大纲、Python 代码复制按钮和表格](docs/images/markdown-preview.png)](docs/images/markdown-preview.png)
+[![左侧编辑一篇介绍阅读时长计算的 Markdown，右侧显示标题大纲、带页头的 Python 代码块与表格](docs/images/markdown-preview.png)](docs/images/markdown-preview.png)
 
-*图为 v0.2.12 插件在 Qt 与 QScintilla 测试窗口中的实际界面。点击查看原图。Windows 下的字体和控件外观取决于宿主主题。*
+*截图使用 v0.3.0 插件和 Qt／QScintilla 测试窗口，开启了无衬线阅读字体。点击可查看原图。Windows 下的字体和控件外观取决于宿主主题。*
 
 ## 功能亮点
 
 - **边写边看**。输入停顿后自动更新，切换到手动模式可以继续阅读上一次预览。侧栏支持左右停靠和浮动。
-- **阅读长文**。按关键词筛选大纲，展开或折叠章节。阅读时可同步滚动两侧内容，也可以独立浏览。
-- **查找与复制**。预览内查找会高亮匹配项并显示计数。代码块右上角可一键复制，自动换行不改变复制内容。
-- **调整排版**。跟随宿主明暗配色和已保存的 Markdown 字体，也可以选用无衬线字体、舒适行距、标题缩进和阅读限宽。
+- **阅读长文**。筛选大纲、跟踪当前章节，或开启专注阅读。顶部细线显示阅读进度，底栏显示字数和预计阅读时间。
+- **查找与导航**。标题旁可以复制页内链接。查找栏显示匹配数量，正文边缘标出命中分布。跳转到已折叠的代码行时自动展开。
+- **阅读代码和数据**。代码块带语法高亮和可选行号，点击块上方的按钮即可折叠或复制。鼠标移到图片或表格上，可以查看原图、固定表头阅读或复制 TSV。
+- **调整排版**。默认跟随宿主配色和已保存的 Markdown 字体。还可以选择纸白、深色、暖纸，调整行距、留白、字体和阅读宽度。
 - **导出 HTML**。默认嵌入文档目录和子目录中的图片。若文档引用了其他目录的图片，在保存窗口的“文件类型”中选择“嵌入全部本地图片”。
 
 支持 `.md`、`.markdown`、`.mdown`、`.mkd`、`.mkdn` 和 `.mdwn` 文件。
@@ -47,7 +48,7 @@ Notepad--/
     └── markdownviewdd.dll
 ```
 
-发布包同时提供 SHA256 校验文件，校验方法见[版本说明](docs/releases/v0.2.12.md)。图片与完整文档可在[项目主页](https://github.com/jiy29104983/markdownviewdd#readme)在线查看。
+发布包同时提供 SHA256 校验文件，校验方法见[版本说明](docs/releases/v0.3.0.md)。图片与完整文档可在[项目主页](https://github.com/jiy29104983/markdownviewdd#readme)在线查看。
 
 ## 常用操作
 
@@ -55,7 +56,7 @@ Notepad--/
 
 | 插件菜单 | 侧栏设置 |
 | :---: | :---: |
-| [![插件菜单中的刷新模式、查找、同步滚动和导出命令](docs/images/markdown-preview-menu.png)](docs/images/markdown-preview-menu.png) | [![侧栏设置中的大纲位置和五项阅读选项](docs/images/markdown-preview-settings.png)](docs/images/markdown-preview-settings.png) |
+| [![插件菜单中的刷新模式、查找、同步滚动和导出命令](docs/images/markdown-preview-menu.png)](docs/images/markdown-preview-menu.png) | [![侧栏的阅读配色、专注阅读、大纲、正文排版和代码块设置](docs/images/markdown-preview-settings.png)](docs/images/markdown-preview-settings.png) |
 
 | 操作 | 使用方式 |
 | --- | --- |
@@ -64,10 +65,38 @@ Notepad--/
 | 刷新内容 | 工具栏刷新按钮，或插件菜单中的“立即刷新” |
 | 切换自动／手动刷新 | 工具栏的刷新模式菜单，或插件菜单中的“刷新模式” |
 | 定位章节 | 点击大纲标题，或用方向键选择后按 `Enter` |
+| 复制标题链接 | 鼠标移到正文标题上，点击右侧的链接图标 |
 | 查找预览内容 | 在预览内按 `Ctrl+F`，用 `F3`／`Shift+F3` 前后跳转，`Esc` 关闭 |
-| 复制代码块 | 点击代码块右上角的复制按钮，或在代码内使用右键菜单 |
+| 复制完整代码块 | 点击该块右上角的复制按钮，或在代码内右键选择“复制完整代码块” |
+| 折叠或展开代码块 | 点击该块左上角的折叠按钮，或在代码内右键选择相应命令 |
+| 查看原图或表格 | 鼠标移到图片或表格上点击工具按钮，或使用右键菜单 |
+| 专注阅读 | 选择“设置 → 专注阅读”，点击“退出专注”或在预览内按 `Esc` 返回 |
 | 调整预览字号 | `Ctrl` + 滚轮或 `Ctrl++`／`Ctrl+-` 缩放，点击底栏百分比或按 `Ctrl+0` 重置 |
 | 导出 HTML | 插件菜单中的“导出 HTML” |
+
+<details>
+<summary>查看深色、暖纸和代码块折叠示例</summary>
+
+在“设置 → 阅读配色”切换主题。预览配色只影响插件。
+
+| 深色 | 暖纸 |
+| :---: | :---: |
+| [![深色模式](docs/images/markdown-preview-dark.png)](docs/images/markdown-preview-dark.png) | [![暖纸模式](docs/images/markdown-preview-warm.png)](docs/images/markdown-preview-warm.png) |
+
+打开“设置 → 代码块 → 显示行号”可核对代码行。每个代码块都可以独立折叠。点击任意一块右上角的复制按钮，即可复制该块的完整内容，包括已折叠的行。
+
+[![同一篇文档中的多个代码块，各自显示语言、折叠状态和复制按钮](docs/images/markdown-preview-code.png)](docs/images/markdown-preview-code.png)
+
+</details>
+
+<details>
+<summary>查看提醒、任务列表和标题链接</summary>
+
+引用以 `[!NOTE]`、`[!TIP]`、`[!IMPORTANT]`、`[!WARNING]` 或 `[!CAUTION]` 开头时，会显示对应的图标和颜色。任务框反映源码中的勾选状态。鼠标移到标题上可以复制页内链接。
+
+[![纸白主题中的五种提醒、任务框和标题链接](docs/images/markdown-preview-alerts.png)](docs/images/markdown-preview-alerts.png)
+
+</details>
 
 <details>
 <summary>查看预览内查找示例</summary>

@@ -3,6 +3,7 @@
 #include "host_adapter.h"
 #include "markdown_preview_dock.h"
 #include "preview_controller.h"
+#include "preview_theme.h"
 #include "reading_settings.h"
 
 #include <QAction>
@@ -179,6 +180,7 @@ private slots:
     void imageTableLayoutAndAllLevels();
     void renderReadModificationInvalidatesSnapshot();
     void hierarchyAndIndependentSelection();
+    void themedMarkerAndTemporaryFilter();
     void twoSidedNavigationSurvivesLayoutAndPolling();
     void staleSnapshotOnlyNavigatesPreview();
     void layoutAndWindowIsolation();
@@ -352,6 +354,61 @@ void HeadingOutlineTest::hierarchyAndIndependentSelection()
     QCOMPARE(outline.currentHeading(), 3);
     parent->setExpanded(true);
     QCOMPARE(child->text(1), QStringLiteral("●"));
+}
+
+void HeadingOutlineTest::themedMarkerAndTemporaryFilter()
+{
+    HeadingOutline outline;
+    QWidget editor;
+    QTextDocument document;
+    document.setMarkdown(QStringLiteral("# 顶级标题\n\n## 很长的子标题，应该截断显示且提供完整提示\n\n# 另一个标题"));
+    outline.setSnapshot(renderedHeadings(&document, &editor, 1), &editor, 1);
+    const auto initial = PreviewTheme::paletteFor(QApplication::palette(), QStringLiteral("dark"));
+    outline.setTheme(initial);
+    outline.resize(180, 320);
+    outline.show();
+    auto *tree = outline.findChild<QTreeWidget *>();
+    auto *parent = tree->topLevelItem(0);
+    auto *child = parent->child(0);
+    QCOMPARE(tree->textElideMode(), Qt::ElideRight);
+    QCOMPARE(child->toolTip(0), outline.headings().at(1).text);
+    QVERIFY(tree->visualItemRect(child).height() >= 28);
+    QVERIFY(parent->font(0).weight() > child->font(0).weight());
+
+    parent->setExpanded(false);
+    outline.setCurrentBlock(outline.headings().at(1).blockPosition);
+    QCOMPARE(parent->background(0).color(), PreviewTheme(initial).active);
+    auto *filter = outline.findChild<QLineEdit *>();
+    auto *toggle = outline.findChild<QToolButton *>(QStringLiteral("NddMarkdownOutlineFilterToggle"));
+    auto *status = outline.findChild<QLabel *>(QStringLiteral("NddMarkdownOutlineStatus"));
+    toggle->click();
+    filter->setText(QStringLiteral("  "));
+    QVERIFY(!parent->isExpanded());
+    filter->setText(QStringLiteral("子标题"));
+    QVERIFY(parent->isExpanded());
+    QCOMPARE(parent->background(0), QBrush());
+    QCOMPARE(child->text(1), QStringLiteral("●"));
+    for (const auto &preset : {QStringLiteral("light"), QStringLiteral("dark"), QStringLiteral("warm")}) {
+        const auto colors = PreviewTheme::paletteFor(QApplication::palette(), preset);
+        const PreviewTheme theme(colors);
+        outline.setTheme(colors);
+        QCOMPARE(child->background(0).color(), theme.active);
+        QCOMPARE(child->foreground(0).color(), theme.accent);
+        QCOMPARE(child->background(2).color(), theme.accent);
+        QVERIFY(parent->isExpanded());
+        QCOMPARE(filter->text(), QStringLiteral("子标题"));
+    }
+    filter->setText(QStringLiteral("不存在"));
+    QVERIFY(status->isVisible());
+    QVERIFY(status->text().contains(QStringLiteral("无匹配")));
+    outline.setFreshness(true);
+    QVERIFY(status->text().contains(QStringLiteral("待刷新")));
+    toggle->click();
+    QVERIFY(!parent->isExpanded());
+    QCOMPARE(child->background(0), QBrush());
+    QCOMPARE(parent->text(1), QStringLiteral("◌"));
+    QVERIFY(!status->text().contains(QStringLiteral("无匹配")));
+    QVERIFY(status->text().contains(QStringLiteral("待刷新")));
 }
 
 void HeadingOutlineTest::twoSidedNavigationSurvivesLayoutAndPolling()

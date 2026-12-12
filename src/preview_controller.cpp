@@ -238,7 +238,7 @@ bool PreviewController::installMenu(QMenu *rootMenu)
     connect(m_dock->outlineVisibleAction(), &QAction::triggered, this, [this](bool visible) {
         if (visible && m_dock) {
             togglePreview(true);
-            m_dock->explainCompactOutline();
+            m_dock->showCompactOutline();
         }
     });
     auto *searchAction = rootMenu->addAction(tr("在预览中查找(&F)…"));

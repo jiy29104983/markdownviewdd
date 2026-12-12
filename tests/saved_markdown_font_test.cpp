@@ -768,7 +768,7 @@ void SavedMarkdownFontTest::nativeWheelAndSemanticFormats()
     QCOMPARE(fixture.editor->renders, 1);
     const qreal points = edit->document()->defaultFont().pointSizeF();
     if (markdown == sample()) {
-        const qreal expected[] = {2.0, 1.75, 1.50, 1.30, 1.15, 1.05};
+        const qreal expected[] = {2.0, 1.55, 1.28, 1.16, 1.08, 1.0};
         for (int level = 1; level <= 6; ++level) {
             const auto format = formatOf(edit, QStringLiteral("H%1").arg(level));
             QCOMPARE(format.fontPointSize(), points * expected[level - 1]);
@@ -804,7 +804,7 @@ void SavedMarkdownFontTest::reopenKeepsZoomAndRefreshPreservesRatios()
     fixture.refresh();
     wheel(fixture.editor->textEdit, 360);
     QCOMPARE(fixture.controller.previewZoom(), 1.25);
-    QCOMPARE(formatOf(fixture.editor->textEdit, QStringLiteral("H4")).fontPointSize(), 19.5);
+    QCOMPARE(formatOf(fixture.editor->textEdit, QStringLiteral("H4")).fontPointSize(), 15.0 * 1.16);
     config.font(14);
     fixture.refresh();
     QCOMPARE(fixture.editor->textEdit->document()->defaultFont().pointSizeF(), 15.0);
@@ -821,7 +821,7 @@ void SavedMarkdownFontTest::reopenKeepsZoomAndRefreshPreservesRatios()
     dark.setColor(QPalette::Base, Qt::black);
     fixture.dock()->setPalette(dark);
     QTest::qWait(40);
-    QCOMPARE(formatOf(fixture.editor->textEdit, QStringLiteral("H4")).fontPointSize(), 22.75);
+    QCOMPARE(formatOf(fixture.editor->textEdit, QStringLiteral("H4")).fontPointSize(), 17.5 * 1.16);
     fixture.editor->edit();
     QTRY_COMPARE_WITH_TIMEOUT(fixture.editor->renders, renders + 1, 3000);
     QCOMPARE(fixture.editor->textEdit->document()->defaultFont().pointSizeF(), 17.5);

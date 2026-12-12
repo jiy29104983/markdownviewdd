@@ -1,6 +1,7 @@
 #pragma once
 
 #include "preview_status.h"
+#include "document_style.h"
 #include "heading_index.h"
 #include "html_export.h"
 #include "code_block_index.h"
@@ -18,6 +19,7 @@
 class QAbstractScrollArea;
 class HeadingOutline;
 class PreviewSearch;
+class PreviewDecorations;
 class CodeBlockTools;
 class QSplitter;
 class QLabel;
@@ -85,7 +87,7 @@ public:
     QAction *outlineVisibleAction() const { return m_outlineVisibleAction; }
     QMenu *outlinePositionMenu() const { return m_outlinePositionMenu; }
     void openSearch();
-    void explainCompactOutline();
+    void showCompactOutline();
 
 signals:
     void navigationTargetReleased();
@@ -134,11 +136,11 @@ private:
     QUrl baseUrlForFile(const QString &filePath) const;
 
     CodeBlockTools *m_codeTools = nullptr;
-    bool m_wrapCode = true;
-    bool m_useSansFont = false;
-    bool m_headingIndent = false;
-    bool m_relaxedLineHeight = true;
-    bool m_limitReadingWidth = true;
+    DocumentStyle m_style;
+    QString m_preset;
+    QString m_documentSheet;
+    QPalette m_colors;
+    QPointer<PreviewDecorations> m_decorations;
     PreviewSearch *m_search = nullptr;
     HeadingOutline *m_outline = nullptr;
     QSplitter *m_splitter = nullptr;
@@ -154,6 +156,15 @@ private:
     int m_outlineWidth = 180;
     QTextBrowser *m_browser = nullptr;
     QLayout *m_contentLayout = nullptr;
+    QLabel *m_caption = nullptr;
+    QLabel *m_statusDot = nullptr;
+    QLabel *m_statistics = nullptr;
+    QLabel *m_progress = nullptr;
+    QAction *m_showStats = nullptr;
+    QAction *m_focusAction = nullptr;
+    QAction *m_overflowMode = nullptr;
+    QToolButton *m_exitFocus = nullptr;
+    QWidget *m_statusRow = nullptr;
     QLabel *m_documentLabel = nullptr;
     QLabel *m_statusLabel = nullptr;
     QLabel *m_feedbackLabel = nullptr;
@@ -171,6 +182,7 @@ private:
     QMenu *m_outlinePositionMenu = nullptr;
     bool m_outlineWanted = true;
     bool m_compactOutline = false;
+    bool m_verticalOutline = false;
     bool m_updatingChrome = false;
     bool m_refreshFailed = false;
     bool m_refreshPending = false;
@@ -183,6 +195,9 @@ private:
     QLabel *m_errorLabel = nullptr;
     void updateChrome();
     void updateResponsiveLayout();
+    void arrangeOutline();
+    void updateReadingInfo();
+    void updateDocumentLabel();
     QString m_statusDetails;
     bool m_previewIsCurrent = false;
     QToolButton *m_syncButton = nullptr;
@@ -205,13 +220,9 @@ private:
     quint64 m_previewContentVersion = 0;
     quint64 m_preservedScrollVersion = 0;
     quint64 m_scrollInteractionGeneration = 0;
-    quint64 m_styleRevision = 1;
     quint64 m_styleUpdateGeneration = 0;
     quint64 m_preservedStyleGeneration = 0;
     quint64 m_preservedInteractionGeneration = 0;
-    QFont m_bodyFont;
-    QString m_codeFontFamily;
-    qreal m_zoom = 1.0;
     bool m_handlingNativeWheel = false;
     double m_preservedScrollRatio = 0.0;
     bool m_hasPreservedScrollRatio = false;

@@ -3,6 +3,7 @@
 #include "code_block_index.h"
 #include "preview_status.h"
 #include <QWidget>
+#include <QHash>
 #include <QMetaObject>
 #include <QTextFormat>
 #include <functional>
@@ -10,10 +11,9 @@
 class QMenu;
 class QTextDocument;
 class QTextEdit;
-class QToolButton;
 class QTimer;
 
-// Controls live outside QTextDocument: neither decorations nor feedback export.
+// Owns the commands and the visible headers attached to the preview viewport.
 class CodeBlockTools final : public QWidget
 {
     Q_OBJECT
@@ -26,40 +26,58 @@ public:
     void clearSnapshot();
     void setStatus(const PreviewStatus &status);
     void setFormatting(bool formatting);
-    // Display-only space for the attached header; stripped from HTML export.
-    static constexpr int HeaderOriginalMargin = QTextFormat::UserProperty + 50;
-    static constexpr int HeaderHeight = 28;
-    static constexpr int RootOriginalMargin = QTextFormat::UserProperty + 51;
+    void revealPosition(int position);
+    // Space above the first native line, including its top padding.
+    static constexpr int HeaderHeight = 40;
+    static constexpr int BlockMargin = 8;
+    static constexpr int BlockStartProperty = QTextFormat::UserProperty + 50;
     static constexpr int TerminalPaddingProperty = QTextFormat::UserProperty + 52;
     static constexpr int ImageOriginalWidthProperty = QTextFormat::UserProperty + 53;
     static constexpr int ImageOriginalHeightProperty = QTextFormat::UserProperty + 54;
+    static constexpr int LineGutterProperty = QTextFormat::UserProperty + 55;
     static QString htmlForExport(const QTextDocument *document);
     void setClipboardWriter(ClipboardWriter writer);
     void setSnapshotValidator(std::function<bool(QWidget *, quint64)> validator) { m_validator = std::move(validator); }
     bool copyBlock(int ordinal);
     const QVector<CodeBlockRecord> &records() const { return m_records; }
 
+signals:
+    void foldChanged();
+
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
-    void updateSelection();
-    void updatePositions();
-    void createHeader(int ordinal);
+    void markBlockBoundaries();
+    QVector<int>::const_iterator firstRenderedAtOrAfter(int position) const;
+    int blockAt(int position) const;
+    class Cards;
+    class Header;
+    Header *createHeader(int ordinal);
     void schedulePositions();
+    void updatePositions();
+    void updateHeaders();
+    bool acceptsAction(quint64 generation);
+    bool isFolded(int ordinal) const;
+    void setFolded(int ordinal, bool folded);
+    void addBlockActions(QMenu *menu, int ordinal);
+    void addCopyAction(QMenu *menu, int ordinal);
+    void addEmptyBlocks(QMenu *menu, int from, int to);
     QString snapshotHint() const;
-    QVector<QPointer<QWidget>> m_headers;
-    QVector<QPointer<QToolButton>> m_buttons;
+    QPointer<Cards> m_cards;
+    QHash<int, QPointer<Header>> m_headers;
     QTimer *m_layoutTimer;
     int m_feedbackOrdinal = -1;
+    bool m_copySucceeded = false;
     QString m_feedbackText;
-    int m_feedbackValue = 0;
     QTimer *m_feedbackTimer;
     QPointer<QMenu> m_menu;
     QPointer<QTextEdit> m_edit;
     QPointer<QTextDocument> m_document;
     QPointer<QWidget> m_editor;
     QVector<CodeBlockRecord> m_records;
+    QVector<int> m_rendered;
+    QVector<int> m_empty;
     QVector<QMetaObject::Connection> m_connections;
     quint64 m_version = 0;
     quint64 m_generation = 0;

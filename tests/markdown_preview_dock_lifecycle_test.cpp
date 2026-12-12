@@ -3,6 +3,12 @@
 #include "diagnostics.h"
 #include "preview_search.h"
 #include "preview_ui.h"
+#include "preview_theme.h"
+#include "code_block_tools.h"
+#include <QClipboard>
+#include <QMenu>
+#include <QSplitter>
+#include <QTextTable>
 #include <QMainWindow>
 #include <QToolButton>
 #include <QLineEdit>
@@ -54,6 +60,10 @@ class MarkdownPreviewDockLifecycleTest final : public QObject
 private slots:
     void init();
     void redesignedChromeRetainsState();
+    void nativeReadingThemesAndCompactLayout();
+    void focusAndNarrowOutlineStayInLayout();
+    void codeHeadersFollowReadingSettings();
+    void multilineHighlightUsesIndexedBoundaries();
     void currentPreviewDestructionRestoresFallback();
     void hiddenPreviewDestructionKeepsCurrentPreview();
     void dockDestructionDisconnectsAllPreviewCallbacks();
@@ -62,6 +72,8 @@ private slots:
     void nativePreviewOpensExternalFragments_data();
     void nativePreviewOpensExternalFragments();
     void nativePreviewScrollsToAnchors();
+    void decoratedHeadingLinksFollowSnapshot();
+    void readingProgressAndSearchMarkers();
     void nativePreviewRejectsUnsupportedSchemes();
     void nativePreviewSelectionDoesNotOpenLink();
     void htmlSnapshotEmbedsLocalImagesWithoutChangingPreview();
@@ -396,6 +408,93 @@ void MarkdownPreviewDockLifecycleTest::nativePreviewScrollsToAnchors()
         &dock, "openLink", Qt::DirectConnection,
         Q_ARG(QUrl, QUrl(QStringLiteral("#target")))));
     QVERIFY(textEdit->verticalScrollBar()->value() > 0);
+}
+
+void MarkdownPreviewDockLifecycleTest::decoratedHeadingLinksFollowSnapshot()
+{
+    MarkdownPreviewDock dock;
+    QWidget editor;
+    auto *preview = createNativePreview();
+    auto *view = preview->findChild<QTextEdit *>();
+    const QString filler = QStringLiteral("body\n\n").repeated(45);
+    view->setMarkdown(QStringLiteral("# 示例 Qt!\n\n") + filler +
+                      QStringLiteral("## 示例 Qt!\n\n") + filler);
+    dock.resize(680, 420);
+    dock.show();
+    QVERIFY(dock.adoptNativePreview(preview, view, QStringLiteral("headings.md"), &editor, 1));
+    const auto headings = renderedHeadings(view->document(), &editor, 1);
+    QCOMPARE(headings.size(), 2);
+    dock.setHeadingSnapshot(headings, &editor, 1);
+    auto *button = view->findChild<QToolButton *>(QStringLiteral("NddMarkdownCopyHeadingLink"));
+    QVERIFY(button);
+    auto *bar = view->verticalScrollBar();
+    QTRY_VERIFY(bar->maximum() > 0);
+    const auto hover = [&] (int index) {
+        QTextCursor cursor(view->document());
+        cursor.setPosition(headings[index].blockPosition);
+        const auto point = view->cursorRect(cursor).center() + QPoint(8, 0);
+        QMouseEvent move(QEvent::MouseMove, point, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(view->viewport(), &move);
+    };
+    hover(0);
+    QTRY_VERIFY(button->isVisible());
+    const auto original = dock.htmlSnapshotFor(&editor, 1);
+    button->click();
+    QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("#示例-qt"));
+    QVERIFY(QMetaObject::invokeMethod(&dock, "openLink", Qt::DirectConnection,
+        Q_ARG(QUrl, QUrl(QStringLiteral("#示例-qt-1")))));
+    QVERIFY(bar->value() > 0);
+    hover(1);
+    QTRY_VERIFY(button->toolTip().contains(QStringLiteral("#示例-qt-1")));
+    button->click();
+    QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("#示例-qt-1"));
+    QCOMPARE(dock.htmlSnapshotFor(&editor, 1), original);
+    dock.invalidatePreview();
+    QVERIFY(!button->isVisible());
+}
+
+void MarkdownPreviewDockLifecycleTest::readingProgressAndSearchMarkers()
+{
+    MarkdownPreviewDock dock;
+    QWidget editor;
+    auto *preview = createNativePreview();
+    auto *view = preview->findChild<QTextEdit *>();
+    view->setPlainText(QStringLiteral("needle\nbody\n").repeated(140));
+    dock.resize(670, 460);
+    dock.show();
+    QVERIFY(dock.adoptNativePreview(preview, view, QStringLiteral("long.md"), &editor, 1));
+    auto *layer = view->findChild<QWidget *>(QStringLiteral("NddMarkdownDecorations"));
+    QVERIFY(layer && layer->testAttribute(Qt::WA_TransparentForMouseEvents));
+    auto *bar = view->verticalScrollBar();
+    QTRY_VERIFY(bar->maximum() > 0);
+    bar->setValue(bar->maximum() / 2);
+    QTRY_COMPARE(layer->geometry(), view->viewport()->rect());
+    const PreviewTheme theme(view->palette());
+    auto strip = [&] {
+        auto image = view->viewport()->grab().toImage();
+        return image.pixelColor(image.width() / 4, 1);
+    };
+    QTRY_COMPARE(strip(), theme.accent);
+    auto *stats = dock.findChild<QAction *>(QStringLiteral("NddMarkdownReadingStatsEnabled"));
+    QVERIFY(stats);
+    stats->setChecked(false);
+    QTRY_VERIFY(strip() != theme.accent);
+    auto *search = dock.findChild<PreviewSearch *>();
+    search->setSnapshot(view, &editor, 1);
+    search->openSearch();
+    auto *query = search->findChild<QLineEdit *>(QStringLiteral("NddMarkdownSearchQuery"));
+    query->setText(QStringLiteral("needle"));
+    QTRY_COMPARE(search->matchCount(), 140);
+    auto markers = [&] {
+        const auto image = view->viewport()->grab().toImage();
+        int count = 0;
+        for (int y = 0; y < image.height(); ++y)
+            count += image.pixelColor(image.width() - 2, y) == theme.warning;
+        return count;
+    };
+    QTRY_VERIFY(markers() > 10);
+    search->closeSearch();
+    QTRY_COMPARE(markers(), 0);
 }
 
 void MarkdownPreviewDockLifecycleTest::nativePreviewRejectsUnsupportedSchemes()
@@ -927,6 +1026,15 @@ void MarkdownPreviewDockLifecycleTest::linkHoverShowsTargetAndUpdatesCursor()
     QEvent leave(QEvent::Leave);
     QCoreApplication::sendEvent(textEdit->viewport(), &leave);
     QCOMPARE(statusLabel->text(), QStringLiteral("已更新"));
+    auto *focus = dock.findChild<QAction *>(QStringLiteral("NddMarkdownFocusMode"));
+    QVERIFY(focus);
+    focus->trigger();
+    QTRY_VERIFY(!statusLabel->isVisible());
+    const auto viewportSize = textEdit->viewport()->size();
+    QCoreApplication::sendEvent(textEdit->viewport(), &over);
+    QCOMPARE(textEdit->viewport()->cursor().shape(), Qt::PointingHandCursor);
+    QVERIFY(!statusLabel->isVisible());
+    QCOMPARE(textEdit->viewport()->size(), viewportSize);
 }
 
 void MarkdownPreviewDockLifecycleTest::zoomControlsAndKeyboardShortcuts()
@@ -993,6 +1101,228 @@ void MarkdownPreviewDockLifecycleTest::readingPreferencesAndTypographyOptions()
     sans->setChecked(true);
     QCoreApplication::processEvents();
     QVERIFY(!textEdit->document()->defaultFont().family().isEmpty());
+}
+
+void MarkdownPreviewDockLifecycleTest::nativeReadingThemesAndCompactLayout()
+{
+    MarkdownPreviewDock dock;
+    MarkdownPreviewDock other;
+    QWidget editor;
+    auto *preview = createNativePreview();
+    auto *view = preview->findChild<QTextEdit *>();
+    view->setMarkdown(QStringLiteral("# 甲\n\n乙 😀\n\n~~~python\nreturn 40\n~~~\n\n"
+                                     "| 表 | 字 |\n| --- | ---: |\n| 右 | 12 |\n| 末 | 30 |"));
+    const QString plain = view->toPlainText();
+    dock.resize(870, 600);
+    dock.show();
+    QVERIFY(dock.adoptNativePreview(preview, view, QStringLiteral("sample.md"), &editor, 5));
+    QSignalSpy refresh(&dock, &MarkdownPreviewDock::refreshRequested);
+    auto *doc = view->document();
+    auto *stats = dock.findChild<QLabel *>(QStringLiteral("NddMarkdownReadingStats"));
+    QVERIFY(stats && stats->isVisible());
+    QCOMPARE(doc->property(DocumentStyle::ReadingCount).toInt(), 11);
+    QVERIFY(stats->text().contains(QStringLiteral("11 字")));
+    auto *toolbar = dock.titleBarWidget();
+    QVERIFY(toolbar->findChild<QToolButton *>(QStringLiteral("NddMarkdownSyncButton")));
+    QVERIFY(toolbar->findChild<QToolButton *>(QStringLiteral("NddMarkdownRefreshButton")));
+    QVERIFY(toolbar->findChild<QToolButton *>(QStringLiteral("NddMarkdownOutlineSettings")));
+    auto *table = doc->find(QStringLiteral("表")).currentTable();
+    QVERIFY(table);
+    QVERIFY(table->format().borderCollapse());
+    QCOMPARE(table->format().border(), 1.0);
+    QCOMPARE(table->cellAt(0, 0).format().toTableCellFormat().leftPadding(), 12.0);
+    QVERIFY(table->cellAt(0, 0).format().background() != table->cellAt(1, 0).format().background());
+    QVERIFY(table->cellAt(1, 0).format().background() != table->cellAt(2, 0).format().background());
+    const auto align = table->cellAt(1, 1).firstCursorPosition().blockFormat().alignment();
+    QVERIFY(align.testFlag(Qt::AlignRight));
+    auto selection = doc->find(QStringLiteral("return"));
+    view->setTextCursor(selection);
+    auto lowContrast = dock.palette();
+    lowContrast.setColor(QPalette::Base, Qt::white);
+    lowContrast.setColor(QPalette::Highlight, Qt::yellow);
+    lowContrast.setColor(QPalette::Link, Qt::yellow);
+    const PreviewTheme corrected(lowContrast);
+    QVERIFY(corrected.accent != Qt::yellow && corrected.link != Qt::yellow);
+    const auto sameHost = dock.palette();
+    const auto body = doc->find(QStringLiteral("乙")).block();
+    QCOMPARE(body.blockFormat().lineHeight(), 150.0);
+    auto action = [&dock](const char *name) { return dock.findChild<QAction *>(QLatin1String(name)); };
+    action("NddMarkdownTheme_dark")->trigger();
+    QTRY_COMPARE(view->palette().color(QPalette::Base), QColor(0x1e2127));
+    QCOMPARE(dock.palette(), sameHost);
+    QVERIFY(dock.htmlSnapshotFor(&editor, 5).contains("#1e2127"));
+    auto *sync = toolbar->findChild<QToolButton *>(QStringLiteral("NddMarkdownSyncButton"));
+    QCOMPARE(sync->palette().color(QPalette::Highlight), view->palette().color(QPalette::Highlight));
+    auto *icon = toolbar->findChild<QToolButton *>(QStringLiteral("NddMarkdownRefreshButton"));
+    QTRY_VERIFY(icon->palette().color(QPalette::WindowText).lightness() > 160);
+    QVERIFY(other.findChild<QAction *>(QStringLiteral("NddMarkdownTheme_host"))->isChecked());
+    action("NddMarkdownTheme_light")->trigger();
+    QTRY_COMPARE(view->palette().color(QPalette::Base), QColor(Qt::white));
+    action("NddMarkdownTheme_warm")->trigger();
+    QTRY_COMPARE(view->palette().color(QPalette::Base), QColor(0xfffaf0));
+    action("NddMarkdownCompactLayout")->setChecked(true);
+    action("NddMarkdownReadingStatsEnabled")->setChecked(false);
+    QVERIFY(!stats->isVisible());
+    QCOMPARE(body.blockFormat().lineHeight(), 125.0);
+    QCOMPARE(table->cellAt(0, 0).format().toTableCellFormat().leftPadding(), 7.0);
+    QCOMPARE(table->cellAt(1, 1).firstCursorPosition().blockFormat().alignment(), align);
+    QCOMPARE(view->textCursor().selectedText(), selection.selectedText());
+    QCOMPARE(view->toPlainText(), plain);
+    QVERIFY(dock.hasPreviewFor(&editor, 5));
+    QCOMPARE(refresh.count(), 0);
+
+    MarkdownPreviewDock reopened;
+    QVERIFY(reopened.findChild<QAction *>(QStringLiteral("NddMarkdownTheme_warm"))->isChecked());
+    QVERIFY(reopened.findChild<QAction *>(QStringLiteral("NddMarkdownCompactLayout"))->isChecked());
+    QVERIFY(!reopened.findChild<QAction *>(QStringLiteral("NddMarkdownReadingStatsEnabled"))->isChecked());
+}
+
+void MarkdownPreviewDockLifecycleTest::focusAndNarrowOutlineStayInLayout()
+{
+    MarkdownPreviewDock dock;
+    QWidget editor;
+    auto *preview = createNativePreview();
+    auto *view = preview->findChild<QTextEdit *>();
+    view->setMarkdown(QStringLiteral("# Heading\n\n") + QStringLiteral("Reading.\n\n").repeated(60));
+    dock.resize(850, 600);
+    dock.show();
+    QVERIFY(dock.adoptNativePreview(preview, view, QStringLiteral("focus.md"), &editor, 7));
+    dock.setSyncScrolling(false);
+    auto *focus = dock.findChild<QAction *>(QStringLiteral("NddMarkdownFocusMode"));
+    auto *outline = dock.findChild<HeadingOutline *>();
+    auto *splitter = dock.findChild<QSplitter *>();
+    auto *toggle = dock.findChild<QToolButton *>(QStringLiteral("NddMarkdownOutlineButton"));
+    auto *status = dock.findChild<QWidget *>(QStringLiteral("NddMarkdownStatusRow"));
+    auto *mode = dock.findChild<QToolButton *>(QStringLiteral("NddMarkdownRefreshMode"));
+    auto *progress = dock.findChild<QLabel *>(QStringLiteral("NddMarkdownReadingProgress"));
+    QVERIFY(focus && outline && splitter && toggle && status && mode && progress);
+    QTRY_VERIFY(progress->isVisible());
+    dock.scrollToRatio(0.5);
+    QTRY_COMPARE(progress->text(), QStringLiteral("进度 50%"));
+    dock.scrollToRatio(0);
+    const int before = view->width();
+    toggle->setFocus();
+    focus->trigger();
+    QTRY_VERIFY(!outline->isVisible() && !status->isVisible() && view->width() > before);
+    QCOMPARE(dock.focusWidget(), view);
+    QVERIFY(dock.outlineVisibleAction()->isChecked());
+    QVERIFY(mode->menu()->menuAction()->isVisible());
+    dock.setRefreshStatus(QStringLiteral("待刷新"), QString(), false, true);
+    QVERIFY(status->isVisible());
+    dock.setRefreshStatus(QStringLiteral("已更新"), QString());
+    QVERIFY(!status->isVisible());
+    QTest::keyClick(view, Qt::Key_Escape);
+    QVERIFY(!focus->isChecked());
+    QVERIFY(status->isVisible() && outline->isVisible());
+    QTest::qWait(80);
+    QCOMPARE(view->verticalScrollBar()->value(), 0);
+    dock.resize(310, 620);
+    QTRY_VERIFY(dock.width() < 355);
+    QVERIFY(!mode->isVisible() && mode->menu()->menuAction()->isVisible());
+    QVERIFY(outline->isHidden() && !toggle->isChecked());
+    toggle->click();
+    QTRY_VERIFY(outline->isVisible() && view->isVisible());
+    QCOMPARE(splitter->orientation(), Qt::Vertical);
+    QVERIFY(outline->geometry().bottom() < splitter->widget(1)->geometry().top());
+    QVERIFY(dock.outlineVisibleAction()->isChecked());
+    dock.resize(800, 600);
+    QTRY_COMPARE(splitter->orientation(), Qt::Horizontal);
+    QVERIFY(outline->isVisible());
+    QVERIFY(mode->isVisible());
+    dock.outlineVisibleAction()->setChecked(false);
+    dock.resize(310, 620);
+    toggle->click();
+    QVERIFY(outline->isVisible());
+    dock.resize(830, 650);
+    QTRY_VERIFY(!outline->isVisible());
+    QVERIFY(!dock.outlineVisibleAction()->isChecked());
+}
+
+void MarkdownPreviewDockLifecycleTest::codeHeadersFollowReadingSettings()
+{
+    MarkdownPreviewDock dock;
+    QWidget editor;
+    auto *preview = createNativePreview();
+    auto *view = preview->findChild<QTextEdit *>();
+    const QString code = QStringLiteral("def hello(x):\n\treturn 1\n");
+    const QString source = QStringLiteral("~~~python\n%1~~~\n").arg(code);
+    view->setMarkdown(source);
+    dock.resize(740, 540);
+    dock.show();
+    QVERIFY(dock.adoptNativePreview(preview, view, QStringLiteral("test.md"), &editor, 1));
+    const auto blocks = indexCodeBlocks(view->document(), &editor, 1, &source);
+    QVERIFY(blocks.size() == 1 && blocks.first().reliable);
+    dock.setCodeSnapshot(blocks, &editor, 1);
+    auto *tools = dock.findChild<CodeBlockTools *>();
+    QVERIFY(tools);
+    auto *numbers = dock.findChild<QAction *>(QStringLiteral("NddMarkdownCodeLineNumbers"));
+    QVERIFY(numbers && !numbers->isChecked());
+    numbers->setChecked(true);
+    QTRY_VERIFY(view->document()->begin().blockFormat().intProperty(CodeBlockTools::LineGutterProperty) > 0);
+    const auto html = dock.htmlSnapshotFor(&editor, 1);
+    const auto text = view->toPlainText();
+    QPointer<QWidget> header;
+    QTRY_VERIFY((header = view->viewport()->findChild<QWidget *>(QStringLiteral("NddMarkdownCodeHeader"))) &&
+                header->isVisible());
+    auto *label = header->findChild<QLabel *>(QStringLiteral("NddMarkdownCodeLanguage"));
+    QVERIFY(label && label->text() == QStringLiteral("python"));
+    auto *copy = header->findChild<QToolButton *>(QStringLiteral("NddMarkdownCopyCode"));
+    QVERIFY(copy && copy->isVisible());
+    copy->click();
+    QCOMPARE(QApplication::clipboard()->text().replace(QStringLiteral("\r\n"), QStringLiteral("\n")), code);
+    QCOMPARE(dock.htmlSnapshotFor(&editor, 1), html);
+    auto *doc = view->document();
+    const auto firstLine = doc->begin();
+    const auto action = [&dock](const char *name) { return dock.findChild<QAction *>(QLatin1String(name)); };
+    for (const auto preset : {"NddMarkdownTheme_dark", "NddMarkdownTheme_warm"}) {
+        action(preset)->trigger();
+        action("NddMarkdownCompactLayout")->toggle();
+        action("NddMarkdownFocusMode")->trigger();
+        QTRY_VERIFY(header && header->isVisible());
+        QTRY_COMPARE(header->palette().color(QPalette::AlternateBase),
+                     view->palette().color(QPalette::AlternateBase));
+        QCOMPARE(doc->rootFrame()->frameFormat().topMargin(),
+                 doc->documentMargin() + CodeBlockTools::HeaderHeight);
+        // Focus mode resizes the viewport. Compare with the actual first line
+        // after Qt has recalculated the reading margins.
+        QTRY_VERIFY(header->geometry().left() < view->cursorRect(QTextCursor(firstLine)).left());
+        QTRY_VERIFY(header->geometry().width() > qRound(firstLine.layout()->lineAt(0).width()));
+        QTRY_VERIFY(header->geometry().bottom() + 1 < view->cursorRect(QTextCursor(firstLine)).top());
+        QVERIFY(!firstLine.layout()->formats().isEmpty());
+        QCOMPARE(view->toPlainText(), text);
+        QVERIFY(dock.hasPreviewFor(&editor, 1));
+    }
+}
+
+void MarkdownPreviewDockLifecycleTest::multilineHighlightUsesIndexedBoundaries()
+{
+    MarkdownPreviewDock dock;
+    QWidget editor;
+    auto *preview = createNativePreview();
+    auto *view = preview->findChild<QTextEdit *>();
+    const QString source = QStringLiteral("~~~cpp\n/* open\n\ninside */\n/* unfinished\n~~~\n"
+                                          "~~~cpp\nint count;\n~~~\n");
+    view->setMarkdown(source);
+    dock.show();
+    QVERIFY(dock.adoptNativePreview(preview, view, QStringLiteral("test.md"), &editor, 1));
+    auto *doc = view->document();
+    const auto blocks = indexCodeBlocks(doc, &editor, 1, &source);
+    QCOMPARE(blocks.size(), 2);
+    dock.setCodeSnapshot(blocks, &editor, 1);
+    const auto check = [](QTextDocument *document) {
+        const auto comment = document->begin().layout()->formats();
+        const auto continuation = document->find(QStringLiteral("inside")).block().layout()->formats();
+        QVERIFY(!comment.isEmpty() && !continuation.isEmpty());
+        QCOMPARE(continuation.first().format.foreground(), comment.first().format.foreground());
+        QCOMPARE(continuation.first().length, 9);
+    };
+    check(doc);
+    const auto next = doc->find(QStringLiteral("int count")).block().layout()->formats();
+    QVERIFY(!next.isEmpty());
+    QCOMPARE(next.first().length, 3);
+    dock.findChild<QAction *>(QStringLiteral("NddMarkdownCodeWrap"))->toggle();
+    check(doc);
+    QCOMPARE(doc->find(QStringLiteral("int count")).block().layout()->formats().value(0).length, 3);
 }
 
 QTEST_MAIN(MarkdownPreviewDockLifecycleTest)

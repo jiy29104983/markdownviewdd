@@ -7,6 +7,11 @@ INCLUDEPATH += \
     $$PWD/src
 
 SOURCES += \
+    src/document_style.cpp \
+    src/preview_decorations.cpp \
+    src/prose_decorations.cpp \
+    src/preview_assets.cpp \
+    src/code_highlighter.cpp \
     src/diagnostics.cpp \
     src/source_navigation.cpp \
     src/code_block_index.cpp \
@@ -22,6 +27,13 @@ SOURCES += \
     src/preview_controller.cpp
 
 HEADERS += \
+    src/document_style.h \
+    src/preview_geometry.h \
+    src/preview_decorations.h \
+    src/prose_decorations.h \
+    src/preview_assets.h \
+    src/code_highlighter.h \
+    src/preview_theme.h \
     src/diagnostics.h \
     src/source_navigation.h \
     src/code_block_index.h \
@@ -42,7 +54,7 @@ HEADERS += \
 
 RESOURCES += resources/markdownview.qrc
 
-DEFINES += NDD_MARKDOWN_VIEW_VERSION=\\\"0.2.12\\\"
+DEFINES += NDD_MARKDOWN_VIEW_VERSION=\\\"0.3.0\\\"
 
 win32 {
     DEFINES += UNICODE _UNICODE

@@ -10,7 +10,7 @@
 namespace PreviewUi {
 enum class Symbol {
     Refresh, Sync, Search, Settings, Float, Dock, Close, Previous, Next, Copy, Success, Error,
-    Outline, ExpandAll, CollapseAll, Filter, Export
+    Outline, ExpandAll, CollapseAll, ExpandCode, Filter, Export, Link
 };
 enum class BadgeState { None, Pending, Error };
 
@@ -21,7 +21,7 @@ public:
     explicit IconEngine(Symbol symbol, QWidget *widget = nullptr, BadgeState badge = BadgeState::None)
         : m_symbol(symbol), m_widget(widget), m_badge(badge) {}
     QIconEngine *clone() const override { return new IconEngine(m_symbol, m_widget, m_badge); }
-    void paint(QPainter *p, const QRect &rect, QIcon::Mode mode, QIcon::State) override
+    void paint(QPainter *p, const QRect &rect, QIcon::Mode mode, QIcon::State state) override
     {
         p->save();
         p->setRenderHint(QPainter::Antialiasing);
@@ -29,23 +29,34 @@ public:
         p->scale(rect.width() / 16.0, rect.height() / 16.0);
         const QPalette palette = m_widget ? m_widget->palette() : QApplication::palette();
         p->setPen(QPen(palette.color(mode == QIcon::Disabled
-            ? QPalette::Disabled : QPalette::Active, QPalette::WindowText), 1.4,
+            ? QPalette::Disabled : QPalette::Active,
+            state == QIcon::On && mode != QIcon::Disabled ? QPalette::Highlight : QPalette::WindowText), 1.5,
             Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         p->setBrush(Qt::NoBrush);
         QPainterPath path;
         switch (m_symbol) {
+        case Symbol::Link:
+            path.moveTo(6.5, 5); path.lineTo(9, 2.5);
+            path.cubicTo(12.5, -1, 17, 3.5, 13.5, 7); path.lineTo(11, 9.5);
+            path.moveTo(9.5, 11); path.lineTo(7, 13.5);
+            path.cubicTo(3.5, 17, -1, 12.5, 2.5, 9); path.lineTo(5, 6.5);
+            path.moveTo(5.5, 10.5); path.lineTo(10.5, 5.5); break;
         case Symbol::Refresh:
-            p->drawArc(QRectF(3, 3, 10, 10), 40 * 16, 290 * 16);
-            path.moveTo(10, 2); path.lineTo(13, 3); path.lineTo(13, 6); break;
+            path.moveTo(13.5, 2); path.lineTo(13.5, 6); path.lineTo(9.5, 6);
+            path.moveTo(13.5, 6); path.cubicTo(10.5, 0.5, 2.5, 1.5, 2.5, 8);
+            path.cubicTo(2.5, 14, 10.5, 15.5, 13, 10.5); break;
         case Symbol::Sync:
             path.moveTo(2, 5); path.lineTo(13, 5); path.lineTo(10, 2);
             path.moveTo(14, 11); path.lineTo(3, 11); path.lineTo(6, 14); break;
         case Symbol::Search:
             p->drawEllipse(QRectF(2, 2, 8, 8)); p->drawLine(QPointF(9, 9), QPointF(14, 14)); break;
         case Symbol::Settings:
-            for (int y : {4, 8, 12}) p->drawLine(2, y, 14, y);
-            p->drawEllipse(QRectF(4, 2, 4, 4)); p->drawEllipse(QRectF(9, 6, 4, 4));
-            p->drawEllipse(QRectF(3, 10, 4, 4)); break;
+            path.moveTo(2, 5); path.lineTo(4, 5);
+            path.addEllipse(QRectF(4, 3, 4, 4));
+            path.moveTo(8, 5); path.lineTo(14, 5);
+            path.moveTo(2, 11); path.lineTo(8, 11);
+            path.addEllipse(QRectF(8, 9, 4, 4));
+            path.moveTo(12, 11); path.lineTo(14, 11); break;
         case Symbol::Float:
             path.moveTo(7, 3); path.lineTo(2, 3); path.lineTo(2, 14); path.lineTo(13, 14); path.lineTo(13, 9);
             path.moveTo(7, 9); path.lineTo(14, 2); path.lineTo(9, 2);
@@ -61,6 +72,8 @@ public:
             const int sign = m_symbol == Symbol::Previous ? -1 : 1;
             path.moveTo(4, 8 - sign * 2); path.lineTo(8, 8 + sign * 2); path.lineTo(12, 8 - sign * 2); break;
         }
+        case Symbol::ExpandCode:
+            path.moveTo(6, 4); path.lineTo(10, 8); path.lineTo(6, 12); break;
         case Symbol::Copy:
             p->drawRoundedRect(QRectF(6, 5, 8, 9), 1, 1);
             path.moveTo(4, 11); path.lineTo(2, 11); path.lineTo(2, 2); path.lineTo(10, 2); break;
@@ -69,9 +82,8 @@ public:
         case Symbol::Error:
             p->drawEllipse(QRectF(2, 2, 12, 12)); p->drawLine(8, 5, 8, 9); p->drawPoint(8, 12); break;
         case Symbol::Outline:
-            p->drawLine(QPointF(2.5, 4), QPointF(13.5, 4));
-            p->drawLine(QPointF(4.5, 8), QPointF(13.5, 8));
-            p->drawLine(QPointF(4.5, 12), QPointF(11.5, 12)); break;
+            path.addRoundedRect(QRectF(1.5, 2.5, 13, 11), 1.5, 1.5);
+            path.moveTo(6, 2.5); path.lineTo(6, 13.5); break;
         case Symbol::ExpandAll:
             path.moveTo(4, 4); path.lineTo(8, 8); path.lineTo(12, 4);
             path.moveTo(4, 9); path.lineTo(8, 13); path.lineTo(12, 9); break;
@@ -132,6 +144,7 @@ inline void setup(QToolButton *button, Symbol symbol, const QString &name, Badge
     button->setIconSize(QSize(16, 16));
     button->setMinimumSize(28, 28);
     button->setAutoRaise(true);
+    button->setCursor(Qt::PointingHandCursor);
     button->setFocusPolicy(Qt::StrongFocus);
     button->setAccessibleName(name);
     button->setToolTip(name);

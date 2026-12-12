@@ -8,7 +8,6 @@
 #include <QVector>
 #include <QWidget>
 
-class QCheckBox;
 class QGridLayout;
 class QLabel;
 class QLineEdit;
@@ -25,6 +24,7 @@ class PreviewSearch final : public QWidget
 public:
     explicit PreviewSearch(QWidget *parent = nullptr);
     ~PreviewSearch() override;
+    void setTheme(const QPalette &colors);
     void setSnapshot(QTextEdit *view, QWidget *editor, quint64 version);
     void setStatus(const PreviewStatus &status);
     void setActive(bool active);
@@ -37,11 +37,13 @@ public:
     bool isSearching() const { return m_searching; }
     int matchCount() const { return m_matches.size(); }
     int currentIndex() const { return m_current; }
+    const QVector<int> &matchPositions() const { return m_matches; }
     int currentPosition() const;
 
 signals:
     void navigateRequested(QWidget *editor, quint64 version, int position, int length);
     void closed();
+    void markersChanged();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -62,7 +64,7 @@ private:
     QGridLayout *m_grid = nullptr;
     bool m_singleRow = false;
     QLineEdit *m_query = nullptr;
-    QCheckBox *m_case = nullptr;
+    QToolButton *m_case = nullptr;
     QLabel *m_count = nullptr;
     QLabel *m_message = nullptr;
     QToolButton *m_previous = nullptr;

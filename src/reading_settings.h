@@ -35,6 +35,10 @@ struct BooleanSetting
 };
 
 constexpr BooleanSetting codeVisualWrap{"codeBlocks/visualWrap", true};
+constexpr BooleanSetting codeLineNumbers{"codeBlocks/lineNumbers", false};
+constexpr BooleanSetting codeHighlight{"codeBlocks/highlight", true};
+constexpr BooleanSetting compactLayout{"reading/compact", false};
+constexpr BooleanSetting readingStats{"reading/statistics", true};
 constexpr BooleanSetting useSansFont{"reading/useSansFont", false};
 constexpr BooleanSetting headingIndent{"reading/headingIndent", false};
 constexpr BooleanSetting relaxedLineHeight{"reading/relaxedLineHeight", true};
@@ -42,6 +46,14 @@ constexpr BooleanSetting limitReadingWidth{"reading/limitWidth", true};
 constexpr BooleanSetting syncScrolling{"reading/syncScrolling", true};
 constexpr BooleanSetting outlineVisible{"outline/visible", true};
 constexpr BooleanSetting outlineOnRight{"outline/onRight", false};
+
+inline QString colorPreset()
+{
+    const QString name = loadValue(QStringLiteral("reading/theme"), QStringLiteral("host")).toString();
+    if (name == QLatin1String("light") || name == QLatin1String("dark") || name == QLatin1String("warm"))
+        return name;
+    return QStringLiteral("host");
+}
 
 inline RefreshMode refreshMode()
 {
