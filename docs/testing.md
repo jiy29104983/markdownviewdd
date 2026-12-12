@@ -442,6 +442,6 @@ LF／CRLF／CR。另覆盖键盘、上下文菜单、剪贴板失败与重入、
 | Linux Debug 检查 | passed | ASan 和 UBSan 下 12 组通过。运行时设置 `ASAN_OPTIONS=detect_leaks=0`，未检查内存泄漏 |
 | Qt 离屏界面 | passed | 100%、125%、150%、175%、200% 缩放下，代码块、正文装饰、图片与表格三组及 4 项界面测试通过 |
 | QScintilla 控件探针 | passed | 独立 Qt 测试窗口通过适配器 42 项检查和 13 个导航场景 |
-| Windows x64 DLL 构建 | not run | 等待主分支构建 |
-| Windows 分发包与架构检查 | not run | 等待候选包 |
-| notepad-- 真实宿主手测 | not verified | v0.2.12 的手测记录仅适用于该发布版本 |
+| Windows x64 DLL 构建 | passed | [117a786 的 Windows 构建](https://github.com/jiy29104983/markdownviewdd/actions/runs/48930787921)使用 Qt 5.15.2 和 MSVC v142，12 组 369 个有效用例、发布脚本隔离测试均通过。窄侧栏截图宽度为 300 逻辑像素 |
+| Windows 分发包与架构检查 | passed | 已下载 117a786 候选包，比对外层 Artifact 摘要与内层 ZIP 的 SHA256。核实 ZIP 只含 README、LICENSE 和 x64 插件 DLL，并检查插件入口及 Qt 依赖 |
+| notepad-- 真实宿主手测 | passed | 维护者确认 v0.3.0 候选包 117a786 已在真实 Windows notepad-- 中手测通过 |
