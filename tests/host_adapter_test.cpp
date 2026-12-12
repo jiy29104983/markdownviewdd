@@ -36,7 +36,8 @@ class HostAdapterTest final : public QObject
 private slots:
     void manualModePreservesEditorConnections();
     void deferredDeletionKeepsReplacement();
-    void bridgeOnlyMatchesPreviewCommands();
+    void sidebarPlacementLeavesHostActionsAlone();
+    void sidebarWithOpenNativePreview();
 };
 
 void HostAdapterTest::manualModePreservesEditorConnections()
@@ -102,21 +103,58 @@ void HostAdapterTest::deferredDeletionKeepsReplacement()
     QVERIFY(reused.source.text.isEmpty());
 }
 
-void HostAdapterTest::bridgeOnlyMatchesPreviewCommands()
+void HostAdapterTest::sidebarPlacementLeavesHostActionsAlone()
 {
     QsciScintilla editor;
     std::unique_ptr<HostAdapter> adapter(createNotepadHostAdapter(&editor));
-    QAction unrelated(QStringLiteral("Export Markdown"));
-    QVERIFY(!adapter->isMarkdownContextAction(&unrelated));
-    QAction preview(QStringLiteral("Markdown &View"));
-    QVERIFY(adapter->isMarkdownContextAction(&preview));
-    int hoverCount = 0;
-    connect(&preview, &QAction::hovered, &editor, [&]() { ++hoverCount; });
-    connect(&preview, &QAction::triggered, &editor, &QsciScintilla::on_viewMarkdown);
-    QVERIFY(adapter->bridgeMarkdownContextAction(&preview, &editor));
-    preview.hover();
-    preview.trigger();
-    QCOMPARE(hoverCount, 1);
+    QMenu menu(&editor);
+    menu.addAction(QStringLiteral("Markdown 转 Html"));
+    menu.addAction(QStringLiteral("Export Markdown"));
+    QCOMPARE(adapter->sidebarActionIndex(&menu, &editor), -1);
+    auto *copy = menu.addAction(QStringLiteral("Copier"));
+    copy->setObjectName(QStringLiteral("copy"));
+    QCOMPARE(adapter->sidebarActionIndex(&menu, &editor), menu.actions().size());
+    QAction *preview = menu.addAction(QStringLiteral("Markdown &View"));
+    menu.addAction(QStringLiteral("Word count"));
+    for (const auto &label : {QStringLiteral("Markdown &View"), QStringLiteral("Markdown Preview"),
+                              QStringLiteral("预览 MarkDown"), QStringLiteral("Markdown 预览")}) {
+        preview->setText(label);
+        QCOMPARE(adapter->sidebarActionIndex(&menu, &editor), 4);
+        QCOMPARE(preview->text(), label);
+    }
+
+    // The host's "mark with color" submenu also has the editor as its parent.
+    QMenu colors(&editor);
+    menu.addMenu(&colors);
+    colors.addAction(QStringLiteral("Markdown"));
+    QCOMPARE(adapter->sidebarActionIndex(&colors, &editor), -1);
+}
+
+void HostAdapterTest::sidebarWithOpenNativePreview()
+{
+    QsciScintilla editor;
+    std::unique_ptr<HostAdapter> adapter(createNotepadHostAdapter(&editor));
+    editor.setPlainText(QStringLiteral("# Sidebar"));
+    auto *native = new QWidget(&editor, Qt::Window);
+    native->setObjectName(QStringLiteral("MarkdownViewClass"));
+    native->setAttribute(Qt::WA_DeleteOnClose);
+    auto *text = new QTextEdit(native);
+    text->setObjectName(QStringLiteral("textEdit"));
+    text->setPlainText(QStringLiteral("Native"));
+    native->show();
+    auto sidebar = adapter->ensureDirectPreview(&editor);
+    QVERIFY(sidebar.isValid());
+    QCOMPARE(sidebar.textEdit->toPlainText(), QStringLiteral("Sidebar"));
+    QCOMPARE(text->toPlainText(), QStringLiteral("Native"));
+    QCOMPARE(native->parentWidget(), &editor);
+    QVERIFY(native->isVisible());
+    QPointer<QWidget> guard(native);
+    native->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(guard.isNull());
+    editor.setPlainText(QStringLiteral("Updated"));
+    QVERIFY(adapter->refreshPreview(&editor, sidebar));
+    QCOMPARE(sidebar.textEdit->toPlainText(), QStringLiteral("Updated"));
     QCOMPARE(editor.immediateRenders, 0);
 }
 

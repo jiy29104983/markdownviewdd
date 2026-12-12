@@ -1,14 +1,60 @@
 # notepad-- 宿主兼容性
 
-## 兼容性基线
+## 版本范围
 
-截至 2026 年 9 月 4 日，本插件兼容性基线为 notepad-- `v3.8.3`，固定提交为
-`91105f68b74382128f3313ac5af8accdc77de918`。该版本于 2026 年 8 月 5 日作为预览
-release 发布；截至同一日期，`v3.8.2` 是 notepad-- 的最新稳定版。
+插件 v0.3.1 适配 notepad-- 3.9.3 的主题、右键菜单和大文件预览行为，保留 3.8.3 作为回归基线。**在 Windows 版 notepad-- 3.9.3 中加载插件和同时使用两种预览仍待实机验证。**
 
-宿主源码以自主发布仓库 Gitee 的标签和提交为准。GitHub 镜像的 3.8.x 标签未同步到
-相同提交，不应作为本插件的兼容性基线。上述记录是带日期的已验证基线，不代表未来
-一直是 notepad-- 的最新版本。
+| notepad-- 版本 | 核对范围 |
+| --- | --- |
+| [v3.8.3](https://gitee.com/cxasm/notepad--/releases/tag/v3.8.3) | 插件接口和编辑器行为的回归基线。Gitee 提交 `91105f68b74382128f3313ac5af8accdc77de918` |
+| [v3.9.0](https://github.com/cxasm/notepad--/releases/tag/notepad-v3.9.0)、[v3.9.1](https://github.com/cxasm/notepad--/releases/tag/notepad-v3.9.1)、[v3.9.2](https://github.com/cxasm/notepad--/releases/tag/notepad-v3.9.2) | Windows 便携版主题编号核对 |
+| [v3.9.3](https://gitee.com/cxasm/notepad--/releases/tag/v3.9.3) | 公开源码和 Windows x64 便携版静态核对。Gitee 提交 `21a8f73d2e5a8f0df1d9351d610a669c94d8a00b` |
+
+核对源码时以 Gitee 的标签和提交为准。GitHub 镜像的 3.8.x 标签指向不同提交。核对运行库与主题时使用对应的 Windows 发行包，公开标签和实际发布程序有差异。
+
+## notepad-- 3.9.3 的预览与插件
+
+[3.9.2](https://github.com/cxasm/notepad--/releases/tag/notepad-v3.9.2) 增强了预览效果和菜单入口。[3.9.3](https://gitee.com/cxasm/notepad--/releases/tag/v3.9.3) 进一步调整窗口恢复、任务框、URL 显示和大文件限制。面向使用者的[功能对照表](../README.md#原生预览与插件功能对比)只比较 Markdown 预览本身。
+
+### 菜单与渲染
+
+- **宿主工具菜单**在公开源码中调用 `CCNotePad::slot_markdownPreview()`，从当前编辑器取全文，经 `MdRenderer::renderToHtml()` 转换，再由独立的 `MarkdownView::viewHtml()` 显示。窗口由主窗口持有。编辑器原有的右键入口仍调用 `ScintillaEditView::on_viewMarkdown()`。
+- **插件侧栏**通过 Qt 无障碍接口读取编辑器缓冲区，再由只读的 `QTextEdit::setMarkdown()` 渲染。大纲、代码块操作和任务列表依赖 Qt 的标题、围栏与列表标记。v0.3.1 在编辑器右键菜单中单独添加“在侧边栏预览 Markdown”，保留原生命令及其连接。
+- **Windows 发行包**另有 `slot_renderMarkdown`、`on_markdownToHtml` 和“Markdown 转 Html”命令文本，公开标签中没有对应的完整实现。原生窗口的刷新时机和 HTML 输出选项还需在 Windows 上核对。
+
+### 主题与字体
+
+根据 Windows [便携版主题样本](../tests/fixtures/host-theme-maps/)，3.8.3 及 3.9.0～3.9.2 使用 13 个主题编号，3.9.3 精简为 9 个。编号 0～3 的含义相同，4～8 已变化。沿用旧表会读取其他主题的字体配置，或退回默认字号。
+
+| `skinid` | 3.8.3、3.9.0～3.9.2 | 3.9.3 |
+| --- | --- | --- |
+| 4 | Choco | Deep Black |
+| 5 | DansLeRuSH-Dark | Monokai |
+| 6 | Deep Black | One Dark |
+| 7 | HotFudgeSundae | yellow rice |
+| 8 | Monokai | bean green |
+
+v0.3.1 用宿主主程序的文件版本选择主题表，不根据升级后残留的目录推断主题。如果版本未知或读取失败，只使用各版本含义相同的编号 0～3。其他编号回退到默认字体和 12 pt。主题编号只影响读取保存的 Markdown 字体和字号，插件的阅读配色由侧栏设置控制。
+
+3.9.3 便携版随附的五份 Markdown 主题配置均使用 Courier New 12 pt。验证时可为 Monokai 和 One Dark 分别设置不同字号，保存并重开侧栏，在 100% 缩放下核对。
+
+### 大文件
+
+[宿主 3.9.3 的说明](https://gitee.com/cxasm/notepad--/releases/tag/v3.9.3)列出超过 10M 的 Markdown 文档不显示原生预览。插件直接读取缓冲区时有独立的保护机制。
+
+- **首次加载**时，磁盘文件超过 10 MiB 或可读取的缓冲区计数超过 1,000 万个 Unicode 码点，v0.3.1 会暂停排版。点击“立即刷新”或导出时才会弹出确认框。确认后如无法直接读取源码，侧栏会提示失败，避免调用受宿主大小限制的预览槽。
+- **后续自动刷新**会在文件达到 1 MiB、缓冲区达到 100 万个 Unicode 码点或最近一次完整渲染达到 750 ms 时暂停。用户仍可手动刷新。
+
+### 2026-12-12 核对记录
+
+| 项目 | 结果 | 范围 |
+| --- | --- | --- |
+| 宿主源码 | passed | 与 3.8.3 对比，`pluginGl.h`、`plugin.h`、`scintillaeditview.cpp/.h`、`markdownview.ui` 和 QScintilla 源码未变 |
+| [3.9.3 便携版](https://github.com/cxasm/notepad--/releases/tag/notepad-v3.9.3)与[插件 v0.3.0 正式包](https://github.com/jiy29104983/markdownviewdd/releases/tag/v0.3.0) | passed | 两份 ZIP 的 SHA256 已核对。宿主随附的 Qt 5.15.2 x64 提供该版插件引用的全部 1,528 个 Qt 符号 |
+| Qt 控件与源码导航 | passed | Linux Qt 5.15.18 下使用相同 QScintilla 源码对应的控件，通过 42 项适配器检查和 13 个导航场景 |
+| 插件 v0.3.1 在 Windows 版 notepad-- 3.9.3 的实际加载与交互 | not verified | 需核对中英文菜单、两种预览的独立开关、窗口恢复、主题字号和大文件提示 |
+
+符号检查仅覆盖表中指定的 v0.3.0 DLL。v0.3.1 的构建与测试情况见[测试指南](testing.md)。
 
 ## 本地宿主源码
 
@@ -31,8 +77,7 @@ git -C notepad-- rev-parse HEAD
 rg -n "on_viewMarkdown|on_updataMarkdown" notepad--/src
 ```
 
-前两条命令应分别返回 `v3.8.3` 和
-`91105f68b74382128f3313ac5af8accdc77de918`。
+前两条命令的结果应与[版本范围](#版本范围)中待检查版本的标签和提交一致。核对 3.9.3 的原生工具菜单时，另查 `src/cceditor/ccnotepad.cpp` 中的 `slot_markdownPreview()` 和 `src/mdrenderer.*`。
 
 ## ABI 安全边界
 
@@ -41,8 +86,8 @@ rg -n "on_viewMarkdown|on_updataMarkdown" notepad--/src
 改变字段顺序、字段类型、调用约定或导出签名。
 
 notepad-- v3.8.3 会为每个 `CCNotePad` 窗口分别加载插件菜单并调用 `NDD_PROC_MAIN`。
-插件因此按入口参数中的宿主窗口维护独立控制器，同一窗口重复调用时复用已有实例；快捷键
-使用窗口作用域，编辑器右键菜单桥接也必须核对所属顶层窗口。不能用进程级单例跨窗口共享
+插件因此按入口参数中的宿主窗口维护独立控制器，同一窗口重复调用时复用已有实例。快捷键
+使用窗口作用域，添加编辑器右键命令时也必须核对所属顶层窗口。不能用进程级单例跨窗口共享
 控制器或 Dock。
 
 检查兼容性时，应逐项对照 Gitee 基线中的 `src/include/pluginGl.h` 和 `src/plugin.h`，
@@ -52,9 +97,7 @@ notepad-- v3.8.3 会为每个 `CCNotePad` 窗口分别加载插件菜单并调�
 发布 DLL 还必须匹配宿主的 CPU 架构、MSVC 工具链和运行库、Qt 主次版本，以及插件
 依赖的窗口对象名和元对象槽。当前目标为 x64、Qt 5.15.2 和 MSVC v142。
 
-默认预览通过 Qt 无障碍文本接口读取源码，使用只读 `QTextEdit::setMarkdown()` 渲染，保留编辑器自身的 `textChanged()` 连接。首次无法读取源码时才使用宿主预览槽。在这种回退环境中，宿主可能会自行逐键刷新。升级时应分别验证两条路径。
-
-Windows 便携版 3.8.3 和 3.9.0 的字体主题编号以 [发布包样本](../tests/fixtures/host-theme-maps/) 为准。两份样本均覆盖 0～12，编号 8 对应 Monokai。3.9.0 的样本只用于主题映射测试，完整宿主的兼容性基线仍为 3.8.3。
+默认预览通过 Qt 无障碍文本接口读取源码，使用只读 `QTextEdit::setMarkdown()` 渲染，保留编辑器自身的 `textChanged()` 连接。普通文档首次无法读取源码时才使用宿主预览槽。若编辑器的原生预览已经打开，插件复制文档供侧栏使用。若需要由插件新建宿主视图，侧栏会嵌入该视图，之后原生右键命令可能复用它，宿主也可能自行逐键刷新。升级时应分别验证这些路径。
 
 这些宿主专用约定集中在 `src/host_adapter.cpp`：`editTabWidget`、`filePath`、
 `MarkdownViewClass`、`textEdit`、`on_viewMarkdown`、`on_updataMarkdown`，以及宿主原生

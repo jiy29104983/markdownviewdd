@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QString>
+#include <QVersionNumber>
 #include <QtGlobal>
 
 struct SavedFontPaths
@@ -9,6 +10,8 @@ struct SavedFontPaths
     QString userConfigRoot;
     QString applicationDirectory;
     QString snapshotDirectory;
+    // Leave null to use the running host executable's file version.
+    QVersionNumber hostVersion;
 };
 
 struct SavedMarkdownFont

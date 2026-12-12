@@ -43,6 +43,8 @@ public:
         setProperty("filePath", filePath);
     }
 
+    bool refuseRefresh = false;
+
     int renderCount() const
     {
         return m_renderCount;
@@ -68,15 +70,15 @@ public slots:
     void on_updataMarkdown()
     {
         ++m_renderCount;
-        if (m_textEdit) {
+        if (m_textEdit && !refuseRefresh) {
             m_textEdit->setMarkdown(m_markdown);
         }
     }
 
 private:
     QString m_markdown;
-    QWidget *m_preview = nullptr;
-    QTextEdit *m_textEdit = nullptr;
+    QPointer<QWidget> m_preview;
+    QPointer<QTextEdit> m_textEdit;
     int m_renderCount = 0;
 };
 
@@ -159,7 +161,10 @@ private slots:
     void repeatedInitializationIsIdempotent();
     void hostPreviewFallbackPreservesEditorCallbacks();
     void closingOneWindowKeepsTheOtherControllerAlive();
-    void contextMenuBridgeOnlyHandlesItsOwnWindow();
+    void contextMenuOnlyHandlesItsOwnWindow();
+    void contextMenuKeepsHostCommandsAndRejectsStaleTabs();
+    void fallbackKeepsExistingHostWindowIndependent();
+    void directPreviewNeverUsesFallback();
     void filePathChangeOnlyUpdatesOwningWindow();
     void refreshModesAndContextMenusAreWindowLocal();
 
@@ -283,7 +288,7 @@ void PluginMultiWindowTest::closingOneWindowKeepsTheOtherControllerAlive()
     QCOMPARE(path, QStringLiteral("second.md"));
 }
 
-void PluginMultiWindowTest::contextMenuBridgeOnlyHandlesItsOwnWindow()
+void PluginMultiWindowTest::contextMenuOnlyHandlesItsOwnWindow()
 {
     HostFixture first(QStringLiteral("First"), QStringLiteral("first.md"),
                       QStringLiteral("# First context"));
@@ -298,8 +303,10 @@ void PluginMultiWindowTest::contextMenuBridgeOnlyHandlesItsOwnWindow()
             first.editor, &QsciScintilla::on_viewMarkdown);
     QEvent firstShow(QEvent::Show);
     QCoreApplication::sendEvent(&firstContext, &firstShow);
-    QCOMPARE(firstNativeAction->text(), QStringLiteral("在侧边栏预览 Markdown"));
-    firstNativeAction->trigger();
+    QCOMPARE(firstNativeAction->text(), QStringLiteral("Markdown Preview"));
+    auto *firstSidebar = firstContext.findChild<QAction *>(QStringLiteral("NddMarkdownPreviewInSidebar"));
+    QVERIFY(firstSidebar);
+    firstSidebar->trigger();
 
     QTRY_VERIFY_WITH_TIMEOUT(first.dock()->isVisible(), 1000);
     QTRY_COMPARE_WITH_TIMEOUT(first.editor->renderCount(), 1, 1500);
@@ -312,11 +319,139 @@ void PluginMultiWindowTest::contextMenuBridgeOnlyHandlesItsOwnWindow()
             second.editor, &QsciScintilla::on_viewMarkdown);
     QEvent secondShow(QEvent::Show);
     QCoreApplication::sendEvent(&secondContext, &secondShow);
-    QCOMPARE(secondNativeAction->text(), QStringLiteral("在侧边栏预览 Markdown"));
-    secondNativeAction->trigger();
+    QCOMPARE(secondNativeAction->text(), QStringLiteral("Markdown Preview"));
+    auto *secondSidebar = secondContext.findChild<QAction *>(QStringLiteral("NddMarkdownPreviewInSidebar"));
+    QVERIFY(secondSidebar);
+    secondSidebar->trigger();
 
     QTRY_COMPARE_WITH_TIMEOUT(second.editor->renderCount(), 1, 1500);
     QCOMPARE(first.editor->renderCount(), 1);
+}
+
+void PluginMultiWindowTest::contextMenuKeepsHostCommandsAndRejectsStaleTabs()
+{
+    HostFixture host(QStringLiteral("Window"), QStringLiteral("first.md"), QStringLiteral("# One"));
+    QCOMPARE(host.initialize(), 0);
+    QMenu context(host.editor);
+    auto *native = context.addAction(QStringLiteral("Markdown 预览"));
+    native->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_M));
+    connect(native, &QAction::triggered, host.editor, &QsciScintilla::on_viewMarkdown);
+    int conversions = 0;
+    auto *convert = context.addAction(QStringLiteral("Markdown 转 Html"));
+    connect(convert, &QAction::triggered, host.editor, [&]() { ++conversions; });
+
+    context.popup(host.editor->mapToGlobal(QPoint(10, 10)));
+    QTRY_VERIFY(context.isVisible());
+    auto *sidebar = context.findChild<QAction *>(QStringLiteral("NddMarkdownPreviewInSidebar"));
+    QVERIFY(sidebar);
+    QCOMPARE(context.actions(), QList<QAction *>({native, sidebar, convert}));
+    QCOMPARE(sidebar->text(), QStringLiteral("在侧边栏预览 Markdown"));
+    QVERIFY(sidebar->shortcut().isEmpty());
+    QCOMPARE(native->text(), QStringLiteral("Markdown 预览"));
+    QCOMPARE(native->shortcut(), QKeySequence(Qt::CTRL | Qt::Key_M));
+    QCOMPARE(convert->text(), QStringLiteral("Markdown 转 Html"));
+    QVERIFY(context.rect().contains(context.actionGeometry(convert)));
+    context.hide();
+    QEvent show(QEvent::Show);
+    QCoreApplication::sendEvent(&context, &show);
+    QCOMPARE(context.actions().size(), 3);
+    native->trigger();
+    convert->trigger();
+    QCOMPARE(host.editor->renderCount(), 1);
+    QCOMPARE(conversions, 1);
+    QVERIFY(host.dock()->isHidden());
+
+    QMenu tools(&host.window);
+    tools.addAction(QStringLiteral("Markdown Preview"));
+    QCoreApplication::sendEvent(&tools, &show);
+    QCOMPARE(tools.actions().size(), 1);
+    host.editor->setProperty("filePath", QStringLiteral("replacement.md"));
+    sidebar->trigger();
+    QVERIFY(host.dock()->isHidden());
+    host.editor->setProperty("filePath", QStringLiteral("first.md"));
+    auto *next = new QsciScintilla(QStringLiteral("second.md"), QStringLiteral("# Two"));
+    host.tabs.addTab(next, QStringLiteral("Two"));
+    host.tabs.setCurrentWidget(next);
+    sidebar->trigger();
+    QVERIFY(host.dock()->isHidden());
+    QMenu translated(next);
+    translated.addAction(QStringLiteral("Copier"))->setObjectName(QStringLiteral("copy"));
+    QCoreApplication::sendEvent(&translated, &show);
+    auto *translatedSidebar = translated.findChild<QAction *>(QStringLiteral("NddMarkdownPreviewInSidebar"));
+    QVERIFY(translatedSidebar);
+    translatedSidebar->trigger();
+    QTRY_COMPARE(next->renderCount(), 1);
+    QCOMPARE(host.editor->renderCount(), 1);
+}
+
+void PluginMultiWindowTest::fallbackKeepsExistingHostWindowIndependent()
+{
+    HostFixture host(QStringLiteral("Fallback"), QStringLiteral("first.md"), QStringLiteral("# Shared"));
+    QCOMPARE(host.initialize(), 0);
+    host.editor->on_viewMarkdown();
+    QPointer<QWidget> native = host.editor->findChild<QWidget *>(QStringLiteral("MarkdownViewClass"));
+    QVERIFY(native);
+    native->setWindowFlag(Qt::Window);
+    native->setAttribute(Qt::WA_DeleteOnClose);
+    native->show();
+    auto *text = native->findChild<QTextEdit *>(QStringLiteral("textEdit"));
+    const int nativeRevision = text->document()->revision();
+
+    host.render();
+    auto *sidebar = host.dock()->findChild<QTextEdit *>(QStringLiteral("textEdit"));
+    QVERIFY(sidebar && sidebar->isReadOnly() && sidebar->document() != text->document());
+    QCOMPARE(sidebar->toPlainText(), QStringLiteral("Shared"));
+    QVERIFY(text->document()->revision() != nativeRevision);
+    QCOMPARE(native->parentWidget(), host.editor);
+    QVERIFY(native->isVisible());
+    const auto base = sidebar->document()->baseUrl();
+    QVERIFY(base.isLocalFile());
+    host.render();
+    QVERIFY(native->isVisible());
+    QCOMPARE(sidebar->document()->baseUrl(), base);
+    QCOMPARE(host.controller()->previewStatus().state, PreviewState::Ready);
+    host.editor->refuseRefresh = true;
+    host.render();
+    QCOMPARE(host.controller()->previewStatus().state, PreviewState::Failed);
+    QCOMPARE(sidebar->toPlainText(), QStringLiteral("Shared"));
+    host.editor->refuseRefresh = false;
+    host.dock()->close();
+    QVERIFY(native->isVisible());
+    host.dock()->show();
+    native->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(!native);
+    QVERIFY(host.dock()->isVisible());
+    QCOMPARE(sidebar->toPlainText(), QStringLiteral("Shared"));
+    host.render();
+    QCOMPARE(host.controller()->previewStatus().state, PreviewState::Ready);
+}
+
+void PluginMultiWindowTest::directPreviewNeverUsesFallback()
+{
+    HostFixture host(QStringLiteral("Large"), QStringLiteral("large.md"), QStringLiteral("# Large"));
+    std::unique_ptr<HostAdapter> adapter(createNotepadHostAdapter(&host.window));
+    const auto direct = adapter->ensureDirectPreview(host.editor);
+    QVERIFY(!direct.isValid() && !direct.error.isEmpty());
+    QCOMPARE(host.editor->renderCount(), 0);
+    host.editor->on_viewMarkdown();
+    host.editor->refuseRefresh = true;
+    const auto stale = adapter->ensurePreview(host.editor);
+    QVERIFY(!stale.isValid() && !stale.error.isEmpty());
+    host.editor->refuseRefresh = false;
+    const auto fallback = adapter->ensurePreview(host.editor);
+    QVERIFY(fallback.isValid());
+    const int renders = host.editor->renderCount();
+    const auto blocked = adapter->ensureDirectPreview(host.editor);
+    QVERIFY(!blocked.isValid() && !blocked.error.isEmpty());
+    QCOMPARE(host.editor->renderCount(), renders);
+    QCOMPARE(adapter->ensurePreview(host.editor).window, fallback.window);
+    auto *native = host.editor->findChild<QWidget *>(QStringLiteral("MarkdownViewClass"));
+    QVERIFY(native);
+    QPointer<QWidget> nativeGuard(native);
+    QVERIFY(adapter->releasePreview(host.editor, nullptr));
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(nativeGuard);
 }
 
 void PluginMultiWindowTest::filePathChangeOnlyUpdatesOwningWindow()
@@ -365,7 +500,9 @@ void PluginMultiWindowTest::refreshModesAndContextMenusAreWindowLocal()
     connect(native, &QAction::triggered, first.editor, &QsciScintilla::on_viewMarkdown);
     QEvent show(QEvent::Show);
     QCoreApplication::sendEvent(&context, &show);
-    native->trigger();
+    auto *sidebar = context.findChild<QAction *>(QStringLiteral("NddMarkdownPreviewInSidebar"));
+    QVERIFY(sidebar);
+    sidebar->trigger();
     second.action(QStringLiteral("显示预览"))->setChecked(true);
     QTRY_COMPARE_WITH_TIMEOUT(second.editor->renderCount(), 1, 1200);
     QCOMPARE(first.editor->renderCount(), 0);

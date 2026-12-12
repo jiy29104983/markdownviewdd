@@ -60,6 +60,7 @@ struct Config
         paths.userConfigRoot = directory.filePath(QStringLiteral("user"));
         paths.applicationDirectory = directory.filePath(QStringLiteral("installation"));
         paths.snapshotDirectory = directory.filePath(QStringLiteral("snapshots"));
+        paths.hostVersion = QVersionNumber(3, 8, 3);
         QDir().mkpath(paths.snapshotDirectory);
     }
     QString mainPath() const
@@ -193,6 +194,9 @@ private slots:
     void hostGeneratedFixtures();
     void themeMapping_data();
     void themeMapping();
+    void unknownHostUsesOnlySharedThemeIds();
+    void removedThemeIdsDoNotReadStaleFiles();
+    void host393ThemeChangeAppliesOnReopen();
     void missingFilesAndFields();
     void malformedIniAndMissingThemeKey();
     void userFileNeverMergesTemplate();
@@ -334,17 +338,21 @@ void SavedMarkdownFontTest::hostGeneratedFixtures()
 
 void SavedMarkdownFontTest::themeMapping_data()
 {
+    QTest::addColumn<QVersionNumber>("fileVersion");
     QTest::addColumn<int>("id");
     QTest::addColumn<QStringList>("releaseThemes");
     const QString fixtureDirectory = QFINDTESTDATA("fixtures/host-theme-maps");
     QVERIFY(!fixtureDirectory.isEmpty());
     const QDir directory(fixtureDirectory);
-    for (const QString &version : {QStringLiteral("3.8.3"), QStringLiteral("3.9.0")}) {
+    for (const QString &version : {QStringLiteral("3.8.3"), QStringLiteral("3.9.0"),
+            QStringLiteral("3.9.1"), QStringLiteral("3.9.2"), QStringLiteral("3.9.3")}) {
         const QJsonObject fixture = QJsonDocument::fromJson(
             bytes(directory.filePath(version + QStringLiteral(".json")))).object();
         QCOMPARE(fixture.value(QStringLiteral("version")).toString(), version);
+        const auto fileVersion = QVersionNumber::fromString(fixture.value(QStringLiteral("file_version")).toString());
+        QVERIFY(QVersionNumber::fromString(version).isPrefixOf(fileVersion));
         const QJsonArray themes = fixture.value(QStringLiteral("themes")).toArray();
-        QCOMPARE(themes.size(), 13);
+        QCOMPARE(themes.size(), version == QStringLiteral("3.9.3") ? 9 : 13);
         QStringList names;
         for (int id = 0; id < themes.size(); ++id) {
             const QJsonObject row = themes.at(id).toObject();
@@ -353,17 +361,20 @@ void SavedMarkdownFontTest::themeMapping_data()
             QVERIFY(!names.last().isEmpty());
         }
         for (int id = 0; id < names.size(); ++id) {
-            QTest::newRow(qPrintable(version + QLatin1Char('/') + names.at(id))) << id << names;
+            QTest::newRow(qPrintable(version + QLatin1Char('/') + names.at(id)))
+                << fileVersion << id << names;
         }
     }
 }
 
 void SavedMarkdownFontTest::themeMapping()
 {
+    QFETCH(QVersionNumber, fileVersion);
     QFETCH(int, id);
     QFETCH(QStringList, releaseThemes);
     const QString name = releaseThemes.at(id);
     Config config;
+    config.paths.hostVersion = fileVersion;
     config.theme(id);
     // Distinct values for every installed theme catch accidental cross-theme
     // reads even when both the correct and incorrectly mapped files exist.
@@ -374,7 +385,10 @@ void SavedMarkdownFontTest::themeMapping()
     for (const QString &legacy : {QStringLiteral("lavender"), QStringLiteral("misty rose"),
             QStringLiteral("Mono Industrial"), QStringLiteral("Obsidian"),
             QStringLiteral("Plastic Code Wrap"), QStringLiteral("Ruby Blue"),
-            QStringLiteral("Vibrant Ink")}) {
+            QStringLiteral("Vibrant Ink"), QStringLiteral("Choco"), QStringLiteral("DansLeRuSH-Dark"),
+            QStringLiteral("HotFudgeSundae"), QStringLiteral("Twilight")}) {
+        if (releaseThemes.contains(legacy))
+            continue;
         Config::writeFont(config.stylePath(legacy), QStringLiteral("style0/font"),
             QStringLiteral("Stale User Font"), 45);
         Config::writeFont(config.templatePath(legacy), QStringLiteral("style0/font"),
@@ -399,6 +413,63 @@ void SavedMarkdownFontTest::themeMapping()
     font = readSavedMarkdownFont(config.paths);
     QCOMPARE(font.result, SavedMarkdownFont::Result::Builtin);
     QCOMPARE(font.pointSize, 12.0);
+}
+
+void SavedMarkdownFontTest::unknownHostUsesOnlySharedThemeIds()
+{
+    Config config;
+    const auto write = [&config](const QString &theme, int size) {
+        Config::writeFont(config.stylePath(theme), QStringLiteral("style0/font"), theme, size);
+    };
+    write(QStringLiteral("Blue light"), 18);
+    write(QStringLiteral("Monokai"), 20);
+    write(QStringLiteral("DansLeRuSH-Dark"), 22);
+    // A null override exercises detection on the test executable itself.
+    for (const auto &version : {QVersionNumber(), QVersionNumber(3, 8, 2), QVersionNumber(3, 9),
+                                QVersionNumber(3, 9, 4), QVersionNumber(4, 0, 0)}) {
+        config.paths.hostVersion = version;
+        config.theme(3);
+        QCOMPARE(readSavedMarkdownFont(config.paths).pointSize, 18.0);
+        config.theme(5);
+        const auto fallback = readSavedMarkdownFont(config.paths);
+        QCOMPARE(fallback.pointSize, 12.0);
+        QCOMPARE(fallback.reason, QStringLiteral("unknown-host-theme-map"));
+    }
+}
+
+void SavedMarkdownFontTest::removedThemeIdsDoNotReadStaleFiles()
+{
+    Config config;
+    config.paths.hostVersion = QVersionNumber(3, 9, 3);
+    int id = 9;
+    for (const auto &name : {QStringLiteral("One Dark"), QStringLiteral("Twilight"),
+                             QStringLiteral("yellow rice"), QStringLiteral("bean green")}) {
+        config.theme(id++);
+        Config::writeFont(config.stylePath(name), QStringLiteral("style0/font"), name, 29);
+        const auto fallback = readSavedMarkdownFont(config.paths);
+        QCOMPARE(fallback.pointSize, 12.0);
+        QCOMPARE(fallback.reason, QStringLiteral("invalid-saved-theme"));
+    }
+}
+
+void SavedMarkdownFontTest::host393ThemeChangeAppliesOnReopen()
+{
+    Config config;
+    config.paths.hostVersion = QVersionNumber(3, 9, 3);
+    config.theme(5);
+    const auto family = QFontDatabase::systemFont(QFontDatabase::GeneralFont).family();
+    Config::writeFont(config.stylePath(QStringLiteral("Monokai")), QStringLiteral("style0/font"), family, 19);
+    Config::writeFont(config.stylePath(QStringLiteral("One Dark")), QStringLiteral("style0/font"), family, 21);
+    Fixture fixture(config);
+    fixture.open();
+    fixture.refresh();
+    QCOMPARE(fixture.editor->textEdit->document()->defaultFont().pointSizeF(), 19.0);
+    config.theme(6);
+    fixture.refresh();
+    QCOMPARE(fixture.editor->textEdit->document()->defaultFont().pointSizeF(), 19.0);
+    fixture.dock()->hide();
+    fixture.open();
+    QCOMPARE(fixture.editor->textEdit->document()->defaultFont().pointSizeF(), 21.0);
 }
 
 void SavedMarkdownFontTest::missingFilesAndFields()
@@ -1026,9 +1097,11 @@ void SavedMarkdownFontTest::manualContextOpenAndPendingReopenDoNotParse()
     QObject::connect(action, &QAction::triggered, fixture.editor, &QsciScintilla::on_viewMarkdown);
     context.show();
     QCoreApplication::processEvents();
-    action->trigger();
+    auto *sidebar = context.findChild<QAction *>(QStringLiteral("NddMarkdownPreviewInSidebar"));
+    QVERIFY(sidebar && sidebar != action);
+    sidebar->trigger();
     QCOMPARE(fixture.editor->renders, 0);
-    action->trigger();
+    sidebar->trigger();
     fixture.refresh();
     fixture.editor->edit();
     const PreviewStatus before = fixture.controller.previewStatus();

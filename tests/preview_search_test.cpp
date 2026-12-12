@@ -46,9 +46,6 @@ public:
     { return QObject::connect(tabs, &QTabWidget::currentChanged, context, [fn]() { fn(); }); }
     QString filePath(QWidget *editor) const override { return editor->property("filePath").toString(); }
     bool isFilePathChangeEvent(QEvent *event) const override { return event->type() == QEvent::DynamicPropertyChange; }
-    bool isEditorContextMenu(QMenu *, QWidget *) const override { return false; }
-    bool isMarkdownContextAction(QAction *) const override { return false; }
-    bool bridgeMarkdownContextAction(QAction *, QWidget *) override { return false; }
     PreviewResult ensurePreview(QWidget *editor) override
     {
         Cache &item = cache[editor];

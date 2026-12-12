@@ -11,17 +11,66 @@
 #include <QTemporaryFile>
 #include <QUuid>
 
+#if defined(Q_OS_WIN)
+#include <qt_windows.h>
+#include <winver.h>
+#endif
+
 namespace {
-// The official Windows 3.8.3 and 3.9.0 binaries share this skinid order.
-// Their public source tags still contain an older 18-theme table. Evidence
-// from both release binaries is pinned in tests/fixtures/host-theme-maps/.
-const QStringList kThemes = {
+// Official Windows releases and the public source tags use different theme
+// tables. The release orders are pinned in tests/fixtures/host-theme-maps/.
+const QStringList kCommonThemes = {
     QStringLiteral("Default"), QStringLiteral("Bespin"), QStringLiteral("Black board"),
-    QStringLiteral("Blue light"), QStringLiteral("Choco"), QStringLiteral("DansLeRuSH-Dark"),
+    QStringLiteral("Blue light")
+};
+const QStringList kLegacyThemes = kCommonThemes + QStringList{
+    QStringLiteral("Choco"), QStringLiteral("DansLeRuSH-Dark"),
     QStringLiteral("Deep Black"), QStringLiteral("HotFudgeSundae"), QStringLiteral("Monokai"),
     QStringLiteral("One Dark"), QStringLiteral("Twilight"), QStringLiteral("yellow rice"),
     QStringLiteral("bean green")
 };
+const QStringList kThemes393 = kCommonThemes + QStringList{
+    QStringLiteral("Deep Black"), QStringLiteral("Monokai"), QStringLiteral("One Dark"),
+    QStringLiteral("yellow rice"), QStringLiteral("bean green")
+};
+
+QVersionNumber executableVersion()
+{
+#if defined(Q_OS_WIN)
+    const auto path = QDir::toNativeSeparators(QCoreApplication::applicationFilePath()).toStdWString();
+    DWORD handle = 0;
+    const DWORD size = GetFileVersionInfoSizeW(path.c_str(), &handle);
+    if (!size)
+        return {};
+    QByteArray data(int(size), Qt::Uninitialized);
+    if (!GetFileVersionInfoW(path.c_str(), 0, size, data.data()))
+        return {};
+
+    void *block = nullptr;
+    UINT length = 0;
+    if (!VerQueryValueW(data.constData(), L"\\", &block, &length) || length < sizeof(VS_FIXEDFILEINFO))
+        return {};
+    const auto *info = static_cast<const VS_FIXEDFILEINFO *>(block);
+    if (info->dwSignature != VS_FFI_SIGNATURE)
+        return {};
+    return {HIWORD(info->dwFileVersionMS), LOWORD(info->dwFileVersionMS),
+            HIWORD(info->dwFileVersionLS), LOWORD(info->dwFileVersionLS)};
+#else
+    return {};
+#endif
+}
+
+const QStringList *releaseThemes(const QVersionNumber &version)
+{
+    if (QVersionNumber(3, 9, 3).isPrefixOf(version))
+        return &kThemes393;
+    if (QVersionNumber(3, 8, 3).isPrefixOf(version) ||
+        QVersionNumber(3, 9, 0).isPrefixOf(version) ||
+        QVersionNumber(3, 9, 1).isPrefixOf(version) ||
+        QVersionNumber(3, 9, 2).isPrefixOf(version))
+        return &kLegacyThemes;
+    return nullptr;
+}
 
 QString builtinFamily()
 {
@@ -135,13 +184,23 @@ SavedMarkdownFont readSavedMarkdownFont(const SavedFontPaths &paths)
         general.setIniCodec("UTF-8");
         bool valid = false;
         themeId = general.value(QStringLiteral("skinid"), 0).toString().toInt(&valid);
-        if (!valid || themeId < 0 || themeId >= kThemes.size() ||
-            general.status() != QSettings::NoError) {
+        if (!valid || themeId < 0 || general.status() != QSettings::NoError) {
             return fail(QStringLiteral("invalid-saved-theme"));
         }
     }
 
-    const QString theme = kThemes.at(themeId);
+    // Old theme files can survive an in-place upgrade. Never infer the
+    // selected theme from the directories still present on disk.
+    QString theme = kCommonThemes.value(themeId);
+    if (theme.isEmpty()) {
+        const auto *themes = releaseThemes(paths.hostVersion.isNull()
+            ? executableVersion() : paths.hostVersion);
+        if (!themes)
+            return fail(QStringLiteral("unknown-host-theme-map"));
+        theme = themes->value(themeId);
+        if (theme.isEmpty())
+            return fail(QStringLiteral("invalid-saved-theme"));
+    }
     QString sourcePath = root.filePath(
         QStringLiteral("notepad/userstyle/%1/markdown.ini").arg(theme));
     if (!QFileInfo::exists(sourcePath)) {

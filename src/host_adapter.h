@@ -9,7 +9,6 @@
 
 #include <functional>
 
-class QAction;
 class QEvent;
 class QMenu;
 class QTextEdit;
@@ -54,11 +53,10 @@ public:
         QObject *context, std::function<void()> callback) = 0;
     virtual QString filePath(QWidget *editor) const = 0;
     virtual bool isFilePathChangeEvent(QEvent *event) const = 0;
-    virtual bool isEditorContextMenu(QMenu *menu, QWidget *editor) const = 0;
-    virtual bool isMarkdownContextAction(QAction *action) const = 0;
-    virtual bool bridgeMarkdownContextAction(QAction *action,
-                                             QWidget *editor) = 0;
+    // Position for the plugin command, or -1 to leave this menu untouched.
+    virtual int sidebarActionIndex(QMenu *, QWidget *) const { return -1; }
     virtual PreviewResult ensurePreview(QWidget *editor) = 0;
+    virtual PreviewResult ensureDirectPreview(QWidget *editor) { return ensurePreview(editor); }
     virtual bool refreshPreview(QWidget *editor, PreviewResult &preview) = 0;
     virtual bool previewIsCurrent(QWidget *editor) const = 0;
     virtual void setPreviewCurrent(QWidget *editor, bool current) = 0;

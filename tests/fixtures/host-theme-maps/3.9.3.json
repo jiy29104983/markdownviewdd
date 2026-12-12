@@ -1,0 +1,51 @@
+{
+  "version": "3.9.3",
+  "release_url": "https://github.com/cxasm/notepad--/releases/tag/notepad-v3.9.3",
+  "package": "Notepad--v3.9.3-win10-portable.zip",
+  "package_sha256": "d4d40d691499582af426153e1ec5891547fe73a722b69fa00ef8f0429fe702df",
+  "executable_sha256": "95629c4e4d702d9ab9b861070f4cb2ba193810166e1f78a1c4baf6d8917563ee",
+  "file_version": "3.9.3.0",
+  "theme_menu_file_offset": "0x2dcb80",
+  "themes": [
+    {
+      "id": 0,
+      "name": "Default"
+    },
+    {
+      "id": 1,
+      "name": "Bespin"
+    },
+    {
+      "id": 2,
+      "name": "Black board"
+    },
+    {
+      "id": 3,
+      "name": "Blue light"
+    },
+    {
+      "id": 4,
+      "name": "Deep Black"
+    },
+    {
+      "id": 5,
+      "name": "Monokai"
+    },
+    {
+      "id": 6,
+      "name": "One Dark"
+    },
+    {
+      "id": 7,
+      "name": "yellow rice"
+    },
+    {
+      "id": 8,
+      "name": "bean green"
+    }
+  ],
+  "theme_table_initializers_rva": [
+    "0x1cbcb3",
+    "0x1cc061"
+  ]
+}

@@ -17,6 +17,7 @@ class QAction;
 class QEvent;
 class MarkdownPreviewDock;
 class QMenu;
+class QMessageBox;
 class QTimer;
 class QTextEdit;
 class QWidget;
@@ -56,7 +57,7 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
-    enum class RenderRequest { Initial, Automatic, Manual, Export };
+    enum class RenderRequest { Initial, Automatic, Manual, Export, Snapshot };
 
     struct PreviewCacheEntry {
         QPointer<QWidget> editor;
@@ -76,15 +77,15 @@ private:
         QVector<HeadingRecord> headings;
         QVector<CodeBlockRecord> codeBlocks;
         QString mappingError;
-        bool sourceExceedsLimit = false;
+        qint64 sourceCharacters = -1;
+        bool loadedOversized = false;
 
         void discardSnapshot();
     };
 
     void beginPreviewOpen();
     void applyReadingFont();
-    void bridgeEditorContextMenu(QMenu *menu);
-    void showPreviewFromNativeAction();
+    void addSidebarAction(QMenu *menu);
     void attachEditor(QWidget *editor);
     void observeEditor(QWidget *editor);
     void synchronizeActiveEditor();
@@ -95,8 +96,11 @@ private:
     bool measureDocumentSize();
     void updateLargeDocumentPolicy();
     bool isPreviewCurrent() const;
-    bool renderCurrentDocument(RenderRequest request);
-    HtmlSnapshot captureCurrentHtml();
+    bool renderCurrentDocument(RenderRequest request, bool confirmed = false);
+    bool needsLoadConfirmation();
+    void confirmLargeDocument(RenderRequest request);
+    HtmlSnapshot captureCurrentHtml(RenderRequest request);
+    void saveExport(const HtmlSnapshot &snapshot);
     void updateExportActionState();
     void publishStatus();
     void showCachedPreviewOrMessage();
@@ -148,6 +152,8 @@ private:
     RefreshMode m_refreshMode = RefreshMode::Automatic;
     qint64 m_fileBytes = 0;
     QString m_protectionReason;
+    QString m_oversizedDescription;
+    QPointer<QMessageBox> m_loadPrompt;
     bool m_renderInProgress = false;
     bool m_scheduledInitialRender = false;
     QPointer<QWidget> m_scheduledEditor;

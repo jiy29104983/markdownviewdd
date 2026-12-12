@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(ndd-markdown-view VERSION 0.3.0 LANGUAGES CXX)
+project(ndd-markdown-view VERSION 0.3.1 LANGUAGES CXX)
 
 include(CTest)
 
@@ -60,6 +60,9 @@ add_library(markdownview_objects OBJECT
 set_target_properties(markdownview_objects PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(markdownview_objects PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(markdownview_objects PUBLIC Qt5::Core Qt5::Gui Qt5::Widgets)
+if(WIN32)
+    target_link_libraries(markdownview_objects PUBLIC version)
+endif()
 target_compile_definitions(markdownview_objects PUBLIC UNICODE _UNICODE)
 
 add_library(markdownview SHARED src/plugin_exports.cpp)

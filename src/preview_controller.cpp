@@ -14,9 +14,11 @@
 #include <QFileInfo>
 #include <QKeySequence>
 #include <QKeyEvent>
+#include <QLocale>
 #include <QMainWindow>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QScopedValueRollback>
@@ -34,12 +36,15 @@ constexpr int kRenderDurationMultiplier = 3;
 constexpr qint64 kSlowRenderThresholdMs = 750;
 constexpr qint64 kLargeDocumentThresholdBytes = 1024 * 1024;
 constexpr int kLargeDocumentThresholdChars = 1000000;
+constexpr qint64 kConfirmFileBytes = 10 * 1024 * 1024;
+constexpr int kConfirmSourceCharacters = 10000000;
 constexpr int kNativePreviewCacheCapacity = 3;
 }
 
 void PreviewController::PreviewCacheEntry::discardSnapshot()
 {
     renderedVersion = 0;
+    loadedOversized = false;
     snapshotFilePath.clear();
     headings = QVector<HeadingRecord>();
     codeBlocks = QVector<CodeBlockRecord>();
@@ -184,6 +189,8 @@ PreviewController::PreviewController(QWidget *notepad, HostAdapter *hostAdapter)
 PreviewController::~PreviewController()
 {
     qApp->removeEventFilter(this);
+    if (m_loadPrompt)
+        m_loadPrompt->reject();
     for (const PreviewCacheEntry &entry : m_previewCache) {
         disconnect(entry.textConnection);
         disconnect(entry.destroyedConnection);
@@ -309,59 +316,34 @@ bool PreviewController::eventFilter(QObject *watched, QEvent *event)
         }
     }
 
-    auto *menu = event->type() == QEvent::Show ? qobject_cast<QMenu *>(watched) : nullptr;
-    if (menu) {
-        QWidget *current = m_hostAdapter->currentEditor();
-        if (m_hostAdapter->isEditorContextMenu(menu, current)) {
-            if (current != m_editor) {
-                attachEditor(current);
-            }
-            bridgeEditorContextMenu(menu);
-        }
+    if (event->type() == QEvent::Show) {
+        if (auto *menu = qobject_cast<QMenu *>(watched))
+            addSidebarAction(menu);
     }
-
     return QObject::eventFilter(watched, event);
 }
 
-void PreviewController::bridgeEditorContextMenu(QMenu *menu)
+void PreviewController::addSidebarAction(QMenu *menu)
 {
-    const QList<QAction *> actions = menu->actions();
-    for (QAction *action : actions) {
-        if (!m_hostAdapter->isMarkdownContextAction(action)) {
-            continue;
-        }
-
-        action->setText(tr("在侧边栏预览 Markdown"));
-
-        // notepad-- creates this QAction on every context-menu invocation and
-        // connects it directly to the host's native preview slot.  The plugin
-        // must be the sole receiver; otherwise the host can show a
-        // top-level MarkdownView before (or after) the dock adopts it.
-        const bool disconnected = m_hostAdapter->bridgeMarkdownContextAction(
-            action, m_editor.data());
-        connect(action, &QAction::triggered,
-                this, &PreviewController::showPreviewFromNativeAction);
-        Diagnostics::write(this,
-            QStringLiteral("native context Markdown action bridged; host disconnected=%1")
-                .arg(disconnected));
-        break;
-    }
-}
-
-void PreviewController::showPreviewFromNativeAction()
-{
-    Diagnostics::write(this, QStringLiteral("native context Markdown action triggered"));
-    pollEditor();
-    if (!m_dock || !m_editor) {
+    const QPointer<QWidget> editor = m_hostAdapter->currentEditor();
+    const int index = m_hostAdapter->sidebarActionIndex(menu, editor);
+    const QString name = QStringLiteral("NddMarkdownPreviewInSidebar");
+    if (index < 0 || menu->findChild<QAction *>(name, Qt::FindDirectChildrenOnly))
         return;
-    }
 
-    togglePreview(true);
-
-    // The original QAction connection has been removed.  Route the request
-    // through the debounce timer so showing the dock and triggering the action
-    // cannot render the document twice.
-    scheduleRender(true);
+    auto *action = new QAction(tr("在侧边栏预览 Markdown"), menu);
+    action->setObjectName(name);
+    const QString path = m_hostAdapter->filePath(editor);
+    connect(action, &QAction::triggered, this, [this, editor, path]() {
+        // The host may switch tabs or reuse this editor for another document.
+        if (!editor || m_hostAdapter->currentEditor() != editor ||
+            m_hostAdapter->filePath(editor) != path)
+            return;
+        synchronizeActiveEditor();
+        togglePreview(true);
+        scheduleRender(true);
+    });
+    menu->insertAction(menu->actions().value(index), action);
 }
 
 void PreviewController::pollEditor()
@@ -534,6 +516,11 @@ void PreviewController::publishStatus()
         }
         const bool needsRefresh = status.state == PreviewState::Pending ||
             status.state == PreviewState::Paused;
+        if (needsRefresh && needsLoadConfirmation()) {
+            text = status.displayedEditor ? tr("超大文档 · 正在显示旧快照")
+                                          : tr("超大文档 · 待确认加载");
+            details = tr("%1。点击“立即刷新”可确认加载。").arg(m_oversizedDescription);
+        }
         m_dock->setRefreshStatus(text, details, status.state == PreviewState::Failed, needsRefresh);
     }
     updateExportActionState();
@@ -544,7 +531,52 @@ void PreviewController::renderNow()
     renderCurrentDocument(RenderRequest::Manual);
 }
 
-bool PreviewController::renderCurrentDocument(RenderRequest request)
+bool PreviewController::needsLoadConfirmation()
+{
+    if (m_oversizedDescription.isEmpty())
+        return false;
+    const auto *entry = previewCacheEntry(m_editor);
+    return !entry || !entry->loadedOversized;
+}
+
+void PreviewController::confirmLargeDocument(RenderRequest request)
+{
+    if (m_loadPrompt) {
+        m_loadPrompt->raise();
+        return;
+    }
+
+    const bool exporting = request == RenderRequest::Export;
+    const auto editor = m_editor;
+    const quint64 version = m_contentVersion;
+    auto *box = new QMessageBox(QMessageBox::Question,
+        tr("加载超大文档 · %1").arg(QFileInfo(m_editorFilePath).fileName()),
+        tr("%1。完整排版可能让编辑器暂时无法响应。").arg(m_oversizedDescription),
+        QMessageBox::Cancel, m_notepad);
+    m_loadPrompt = box;
+    box->setObjectName(QStringLiteral("NddMarkdownLoadPrompt"));
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->setInformativeText(tr("加载后自动刷新仍会暂停。需要更新时，请点击“立即刷新”。"));
+    auto *load = box->addButton(exporting ? tr("加载并导出…") : tr("加载预览"), QMessageBox::AcceptRole);
+    load->setObjectName(QStringLiteral("NddMarkdownConfirmLoad"));
+    box->button(QMessageBox::Cancel)->setText(tr("取消"));
+    box->setDefaultButton(QMessageBox::Cancel);
+    connect(box, &QMessageBox::finished, this, [this]() { m_loadPrompt = nullptr; });
+    // Let the message box finish closing before the save dialog starts its
+    // nested event loop. It can otherwise delete the box mid-click.
+    connect(load, &QPushButton::clicked, this, [this, editor, version, request]() {
+        // A delayed answer belongs only to the document the prompt described.
+        synchronizeActiveEditor();
+        if (!editor || editor != m_editor || version != m_contentVersion)
+            return;
+        const bool rendered = renderCurrentDocument(request, true);
+        if (request == RenderRequest::Export && editor == m_editor && version == m_contentVersion)
+            saveExport(rendered && isPreviewCurrent() ? m_dock->captureHtml(editor, version) : HtmlSnapshot{});
+    }, Qt::QueuedConnection);
+    box->open();
+}
+
+bool PreviewController::renderCurrentDocument(RenderRequest request, bool confirmed)
 {
     // Synchronous host callbacks can process events. Never start a nested render.
     if (m_renderInProgress) {
@@ -570,10 +602,20 @@ bool PreviewController::renderCurrentDocument(RenderRequest request)
 
     QPointer<QWidget> renderEditor = m_editor;
     const quint64 renderVersion = m_contentVersion;
+    const QString previousSizeNotice = m_oversizedDescription;
     const bool measuredSource = measureDocumentSize();
     synchronizeActiveEditor();
     if (!renderEditor || renderEditor != m_editor || renderVersion != m_contentVersion) {
         QTimer::singleShot(0, this, &PreviewController::scheduleAutomaticRender);
+        return false;
+    }
+    if (!m_previewEditor && m_lastHostError.isEmpty() && previousSizeNotice != m_oversizedDescription)
+        showCachedPreviewOrMessage();
+    if (!confirmed && needsLoadConfirmation()) {
+        publishStatus();
+        // Unattended refresh and snapshot requests must never open a dialog.
+        if (request == RenderRequest::Manual || request == RenderRequest::Export)
+            confirmLargeDocument(request);
         return false;
     }
     if (automatic) {
@@ -655,10 +697,10 @@ bool PreviewController::renderCurrentDocument(RenderRequest request)
         }
         entry->codeBlocks = indexCodeBlocks(textEdit->document(), renderEditor, renderVersion,
                                             source.available ? &source.text : nullptr);
-        if (source.available && !measuredSource) {
+        if (source.available && !measuredSource && m_fileBytes <= kConfirmFileBytes) {
             // A source-only adapter may not implement sourceCharacterCount().
-            entry->sourceExceedsLimit = source.text.size() >= kLargeDocumentThresholdChars &&
-                unicodeScalarCount(source.text) >= kLargeDocumentThresholdChars;
+            entry->sourceCharacters = source.text.size() >= kLargeDocumentThresholdChars
+                ? unicodeScalarCount(source.text) : source.text.size();
         }
     }
     const qint64 operationDurationMs = elapsed.elapsed();
@@ -680,6 +722,7 @@ bool PreviewController::renderCurrentDocument(RenderRequest request)
         entry->renderedVersion = renderVersion;
         entry->snapshotFilePath = filePath;
         entry->hasRendered = true;
+        entry->loadedOversized = !m_oversizedDescription.isEmpty();
         entry->error.clear();
         m_dock->setHeadingSnapshot(entry->headings, renderEditor, renderVersion);
         m_dock->setCodeSnapshot(entry->codeBlocks, renderEditor, renderVersion);
@@ -826,13 +869,13 @@ bool PreviewController::currentHtmlSnapshot(QByteArray *html,
         return false;
     }
 
-    const HtmlSnapshot snapshot = captureCurrentHtml();
+    const HtmlSnapshot snapshot = captureCurrentHtml(RenderRequest::Snapshot);
     *html = snapshot.encode(this).html;
     *sourceFilePath = snapshot.sourceFilePath;
     return !html->isEmpty();
 }
 
-HtmlSnapshot PreviewController::captureCurrentHtml()
+HtmlSnapshot PreviewController::captureCurrentHtml(RenderRequest request)
 {
     synchronizeActiveEditor();
     updateExportActionState();
@@ -840,7 +883,7 @@ HtmlSnapshot PreviewController::captureCurrentHtml()
         return {};
     }
 
-    if (!isPreviewCurrent() && !renderCurrentDocument(RenderRequest::Export)) {
+    if (!isPreviewCurrent() && !renderCurrentDocument(request)) {
         return {};
     }
 
@@ -856,11 +899,19 @@ HtmlSnapshot PreviewController::captureCurrentHtml()
 
 void PreviewController::exportCurrentHtml()
 {
-    const HtmlSnapshot snapshot = captureCurrentHtml();
+    const HtmlSnapshot snapshot = captureCurrentHtml(RenderRequest::Export);
+    if (!m_loadPrompt)
+        saveExport(snapshot);
+}
+
+void PreviewController::saveExport(const HtmlSnapshot &snapshot)
+{
     if (snapshot.html.isEmpty()) {
         QMessageBox::warning(
             m_notepad, tr("无法导出 HTML"),
-            tr("当前活动 Markdown 文档没有可导出的最新有效预览。请确认文档类型后重试。"));
+            m_lastHostError.isEmpty()
+                ? tr("当前活动 Markdown 文档没有可导出的最新有效预览。请确认文档类型后重试。")
+                : m_lastHostError);
         return;
     }
     m_dock->saveHtmlSnapshot(m_notepad, snapshot);
@@ -883,6 +934,8 @@ void PreviewController::showAbout()
 
 void PreviewController::attachEditor(QWidget *editor)
 {
+    if (m_loadPrompt)
+        m_loadPrompt->reject();
     rememberCurrentPreviewScroll();
     disconnect(m_editorScrollValueConnection);
     disconnect(m_editorScrollRangeConnection);
@@ -1008,12 +1061,14 @@ bool PreviewController::measureDocumentSize()
     m_fileBytes = !m_editorFilePath.isEmpty() && file.isFile() ? file.size() : 0;
     const QPointer<QWidget> editor = m_editor;
     const quint64 version = m_contentVersion;
-    const qint64 count = editor && isMarkdownDocument(m_editorFilePath)
+    // QScintilla counts characters by scanning the buffer. An oversized file
+    // already has a definitive answer before we ask the editor for anything.
+    const qint64 count = m_fileBytes <= kConfirmFileBytes && editor && isMarkdownDocument(m_editorFilePath)
         ? m_hostAdapter->sourceCharacterCount(editor) : -1;
     // Querying accessibility can re-enter Qt and mutate the editor cache.
     if (count >= 0 && editor && editor == m_editor && version == m_contentVersion) {
         if (PreviewCacheEntry *entry = previewCacheEntry(editor)) {
-            entry->sourceExceedsLimit = count >= kLargeDocumentThresholdChars;
+            entry->sourceCharacters = count;
         }
     }
     updateLargeDocumentPolicy();
@@ -1022,10 +1077,22 @@ bool PreviewController::measureDocumentSize()
 
 void PreviewController::updateLargeDocumentPolicy()
 {
-    const PreviewCacheEntry *entry = previewCacheEntry(m_editor.data());
-    const bool bufferIsLarge = entry && entry->sourceExceedsLimit;
+    auto *entry = previewCacheEntry(m_editor.data());
+    const qint64 characters = entry ? entry->sourceCharacters : -1;
+    const bool bufferIsLarge = characters >= kLargeDocumentThresholdChars;
     const bool wasProtected = !m_protectionReason.isEmpty();
-    if (m_lastRenderDurationMs >= kSlowRenderThresholdMs) {
+    m_oversizedDescription.clear();
+    if (m_fileBytes > kConfirmFileBytes) {
+        m_oversizedDescription = tr("文件大小为 %1 字节，超过 10 MiB").arg(QLocale().toString(m_fileBytes));
+    } else if (characters > kConfirmSourceCharacters) {
+        m_oversizedDescription = tr("当前文档有 %1 个字符，超过 1,000 万字符").arg(QLocale().toString(characters));
+    }
+    if (entry && (m_oversizedDescription.isEmpty() || entry->snapshotFilePath != m_editorFilePath)) {
+        entry->loadedOversized = false;
+    }
+    if (!m_oversizedDescription.isEmpty()) {
+        m_protectionReason = tr("%1，自动刷新已暂停。").arg(m_oversizedDescription);
+    } else if (m_lastRenderDurationMs >= kSlowRenderThresholdMs) {
         m_protectionReason = tr("最近完整渲染耗时达到 750 ms，后续自动刷新受性能保护限制。");
     } else if (m_fileBytes >= kLargeDocumentThresholdBytes) {
         m_protectionReason = tr("文件大小达到 1 MiB，后续自动刷新受性能保护限制。");
@@ -1061,6 +1128,8 @@ void PreviewController::synchronizeActiveEditor()
 
 void PreviewController::markPreviewPending()
 {
+    if (m_loadPrompt)
+        m_loadPrompt->reject();
     if (!m_editor) {
         return;
     }
@@ -1120,6 +1189,12 @@ void PreviewController::showCachedPreviewOrMessage()
         }
     }
     m_previewState = m_lastHostError.isEmpty() ? PreviewState::Pending : PreviewState::Failed;
+    if (m_lastHostError.isEmpty() && !m_oversizedDescription.isEmpty()) {
+        m_dock->showMessage(tr("超大文档暂未加载"),
+            tr("%1。完整排版可能需要较长时间。点击工具栏的“立即刷新”可确认加载。")
+                .arg(m_oversizedDescription));
+        return;
+    }
     m_dock->showMessage(m_lastHostError.isEmpty() ? tr("尚无可用预览") : tr("刷新失败"),
                        m_lastHostError.isEmpty() ? tr("点击“刷新”生成当前文档的预览。")
                                                  : m_lastHostError);
@@ -1155,7 +1230,9 @@ bool PreviewController::activateNativePreview(bool forceHostUpdate,
         return false;
     }
     m_lastHostError.clear();
-    preview = m_hostAdapter->ensurePreview(editor.data());
+    preview = m_oversizedDescription.isEmpty()
+        ? m_hostAdapter->ensurePreview(editor.data())
+        : m_hostAdapter->ensureDirectPreview(editor.data());
     Diagnostics::write(this,
         QStringLiteral("host preview ensure created=%1, duration=%2 ms, error=%3")
             .arg(preview.rendered).arg(preview.durationMs).arg(preview.error));

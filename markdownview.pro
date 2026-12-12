@@ -2,6 +2,7 @@ TEMPLATE = lib
 TARGET = markdownviewdd
 CONFIG += c++14 release warn_on
 QT += core gui widgets
+win32:LIBS += -lversion
 
 INCLUDEPATH += \
     $$PWD/src
@@ -54,7 +55,7 @@ HEADERS += \
 
 RESOURCES += resources/markdownview.qrc
 
-DEFINES += NDD_MARKDOWN_VIEW_VERSION=\\\"0.3.0\\\"
+DEFINES += NDD_MARKDOWN_VIEW_VERSION=\\\"0.3.1\\\"
 
 win32 {
     DEFINES += UNICODE _UNICODE

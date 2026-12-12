@@ -13,10 +13,13 @@
 #include <QTextBrowser>
 #include <QDir>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QLabel>
 #include <QMainWindow>
 #include <QMenu>
+#include <QMessageBox>
+#include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollBar>
 #include <QSettings>
@@ -176,6 +179,11 @@ private slots:
     void renderTabSwitchAndModeChangeDiscardObsoleteResult();
     void automaticFirstOpenRetainsExistingLargeFilePolicy();
     void persistedPreferencesRestoreAcrossFixtures();
+    void oversizedFilesRequireConsent();
+    void oversizedExportSavesOnlyAfterConfirmation();
+    void oversizedBufferConfirmationFollowsDocument();
+    void oversizedBufferCutoffAndSaveAs();
+    void oversizedConsentDoesNotFollowTabs();
     void unsavedLargeBufferTriggersProtection();
     void automaticProtectionRechecksSizeAfterDebounce();
     void manualRefreshRechecksBufferSize();
@@ -202,14 +210,17 @@ public:
     }
     QString filePath(QWidget *) const override
     {
-        return QStringLiteral("/virtual/injected.md");
+        return path;
     }
     bool isFilePathChangeEvent(QEvent *) const override { return false; }
-    bool isEditorContextMenu(QMenu *, QWidget *) const override { return false; }
-    bool isMarkdownContextAction(QAction *) const override { return false; }
-    bool bridgeMarkdownContextAction(QAction *, QWidget *) override { return false; }
+    PreviewResult ensureDirectPreview(QWidget *editor) override
+    {
+        ++directCount;
+        return ensurePreview(editor);
+    }
     PreviewResult ensurePreview(QWidget *editor) override
     {
+        ++ensureCount;
         PreviewResult result;
         if (failEnsure) {
             result.error = QStringLiteral("模拟宿主创建失败");
@@ -276,6 +287,9 @@ public:
     }
 
     int refreshCount() const { return m_refreshCount; }
+    QString path = QStringLiteral("/virtual/injected.md");
+    int ensureCount = 0;
+    int directCount = 0;
     bool failEnsure = false;
     bool failRefresh = false;
     bool mutateOnFailure = false;
@@ -1685,6 +1699,231 @@ void PreviewControllerDocumentIdentityTest::editorClosedDuringSizeCheckCancelsRe
     QVERIFY(!status.performanceProtected);
     QVERIFY(!status.displayedEditor);
     QCOMPARE(adapter.refreshCount(), 0);
+}
+
+void PreviewControllerDocumentIdentityTest::oversizedFilesRequireConsent()
+{
+    QTemporaryDir dir;
+    QFile file(dir.filePath(QStringLiteral("huge.md")));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QVERIFY(file.resize(10 * 1024 * 1024 + 1));
+    file.close();
+
+    Fixture f;
+    auto *large = new QsciScintilla(file.fileName(), QStringLiteral("# Large"));
+    f.tabs.addTab(large, QStringLiteral("Large"));
+    f.dock()->show();
+    QTRY_COMPARE(f.controller.previewStatus().state, PreviewState::Paused);
+    QVERIFY(f.controller.previewStatus().protectionReason.contains(QStringLiteral("10 MiB")));
+    auto *placeholder = f.dock()->findChild<QTextBrowser *>(QStringLiteral("NddMarkdownPreviewBrowser"));
+    QVERIFY(placeholder && placeholder->toPlainText().contains(QStringLiteral("超大文档")));
+    QVERIFY(QMetaObject::invokeMethod(&f.controller, "renderScheduled", Qt::DirectConnection));
+    QCOMPARE(large->renderCount(), 0);
+    QVERIFY(!f.window.findChild<QMessageBox *>());
+
+    // A hidden export must not bypass consent or accidentally show host output.
+    f.dock()->hide();
+    QByteArray html;
+    QString path;
+    QVERIFY(!f.controller.currentHtmlSnapshot(&html, &path));
+    QVERIFY(html.isEmpty());
+    QVERIFY(!f.window.findChild<QMessageBox *>());
+    QVERIFY(QMetaObject::invokeMethod(&f.controller, "exportCurrentHtml", Qt::DirectConnection));
+    QPointer<QMessageBox> prompt = f.window.findChild<QMessageBox *>(QStringLiteral("NddMarkdownLoadPrompt"));
+    QVERIFY(prompt && prompt->isVisible());
+    auto *button = prompt->findChild<QPushButton *>(QStringLiteral("NddMarkdownConfirmLoad"));
+    QVERIFY(button && button->text().contains(QStringLiteral("导出")));
+    prompt->reject();
+    QTRY_VERIFY(!prompt);
+    QCOMPARE(large->renderCount(), 0);
+
+    // The fake editor has no accessible source. The host fallback must not run.
+    f.renderNow();
+    prompt = f.window.findChild<QMessageBox *>(QStringLiteral("NddMarkdownLoadPrompt"));
+    QVERIFY(prompt);
+    prompt->findChild<QPushButton *>(QStringLiteral("NddMarkdownConfirmLoad"))->click();
+    QTRY_COMPARE(f.controller.previewStatus().state, PreviewState::Failed);
+    QCOMPARE(large->renderCount(), 0);
+    QVERIFY(f.controller.previewStatus().error.contains(QStringLiteral("直接读取")));
+    QVERIFY(!f.controller.previewStatus().displayedEditor);
+}
+
+void PreviewControllerDocumentIdentityTest::oversizedExportSavesOnlyAfterConfirmation()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QMainWindow window;
+    auto *editor = new QTextEdit(&window);
+    window.setCentralWidget(editor);
+    TestHostAdapter adapter(editor);
+    adapter.path = dir.filePath(QStringLiteral("export.md"));
+    adapter.simulatedCharCount = 10000001;
+    PreviewController controller(&window, &adapter);
+    window.show();
+    auto *dock = window.findChild<MarkdownPreviewDock *>();
+    QVERIFY(dock && !dock->isVisible());
+    QVERIFY(QMetaObject::invokeMethod(&controller, "exportCurrentHtml", Qt::DirectConnection));
+    QPointer<QMessageBox> prompt = window.findChild<QMessageBox *>(QStringLiteral("NddMarkdownLoadPrompt"));
+    QVERIFY(prompt && prompt->isVisible());
+    QCOMPARE(adapter.ensureCount, 0);
+
+    // Drive the real offscreen save dialog, including its nested event loop.
+    QFile html(dir.filePath(QStringLiteral("export.html")));
+    QTimer acceptSave;
+    connect(&acceptSave, &QTimer::timeout, &window, [&]() {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog || dialog == prompt)
+            return;
+        acceptSave.stop();
+        auto *save = qobject_cast<QFileDialog *>(dialog);
+        if (save && QFileInfo(save->selectedFiles().value(0)) == QFileInfo(html))
+            dialog->accept();
+        else
+            dialog->reject();
+    });
+    acceptSave.start(50);
+    prompt->findChild<QPushButton *>(QStringLiteral("NddMarkdownConfirmLoad"))->click();
+    QTRY_VERIFY(html.exists());
+    QVERIFY(html.open(QIODevice::ReadOnly));
+    QVERIFY(html.readAll().contains("Injected adapter"));
+    QCOMPARE(adapter.directCount, 1);
+    QVERIFY(!dock->isVisible());
+}
+
+void PreviewControllerDocumentIdentityTest::oversizedBufferConfirmationFollowsDocument()
+{
+    QMainWindow window;
+    auto *editor = new QTextEdit(&window);
+    window.setCentralWidget(editor);
+    TestHostAdapter adapter(editor);
+    adapter.simulatedCharCount = 10000001;
+    PreviewController controller(&window, &adapter);
+    auto *dock = window.findChild<MarkdownPreviewDock *>();
+    window.show();
+    dock->show();
+    QTRY_COMPARE(controller.previewStatus().state, PreviewState::Paused);
+    QVERIFY(controller.previewStatus().protectionReason.contains(QStringLiteral("1,000 万")));
+    QVERIFY(QMetaObject::invokeMethod(&controller, "renderScheduled", Qt::DirectConnection));
+    QCOMPARE(adapter.ensureCount, 0);
+    QVERIFY(!window.findChild<QMessageBox *>());
+
+    const auto refresh = [&] { return QMetaObject::invokeMethod(&controller, "renderNow", Qt::DirectConnection); };
+    QVERIFY(refresh());
+    QPointer<QMessageBox> prompt = window.findChild<QMessageBox *>(QStringLiteral("NddMarkdownLoadPrompt"));
+    QVERIFY(prompt && prompt->isVisible());
+    QVERIFY(prompt->defaultButton() == prompt->button(QMessageBox::Cancel));
+    QVERIFY(refresh());
+    QCOMPARE(window.findChildren<QMessageBox *>().size(), 1);
+    editor->append(QStringLiteral("edit before confirmation"));
+    QTRY_VERIFY(!prompt);
+    QCOMPARE(adapter.ensureCount, 0);
+
+    QVERIFY(refresh());
+    prompt = window.findChild<QMessageBox *>(QStringLiteral("NddMarkdownLoadPrompt"));
+    QVERIFY(prompt);
+    auto *load = prompt->findChild<QPushButton *>(QStringLiteral("NddMarkdownConfirmLoad"));
+    QVERIFY(load);
+    load->click();
+    QTRY_COMPARE(controller.previewStatus().state, PreviewState::Ready);
+    QCOMPARE(adapter.directCount, 1);
+    QTRY_VERIFY(!prompt);
+    QByteArray html;
+    QString path;
+    QVERIFY(controller.currentHtmlSnapshot(&html, &path));
+    QCOMPARE(adapter.ensureCount, 1);
+
+    // Later edits stay paused. A manual update of the same large file does
+    // not need another confirmation while its preview remains in the cache.
+    editor->append(QStringLiteral("manual update"));
+    QCOMPARE(controller.previewStatus().state, PreviewState::Paused);
+    QVERIFY(QMetaObject::invokeMethod(&controller, "renderScheduled", Qt::DirectConnection));
+    QCOMPARE(adapter.refreshCount(), 0);
+    QVERIFY(refresh());
+    QCOMPARE(adapter.refreshCount(), 1);
+    QVERIFY(!window.findChild<QMessageBox *>());
+
+    adapter.simulatedCharCount = 100;
+    editor->clear();
+    QTRY_COMPARE_WITH_TIMEOUT(controller.previewStatus().state, PreviewState::Ready, 1600);
+    QVERIFY(!controller.previewStatus().performanceProtected);
+    adapter.simulatedCharCount = 10000001;
+    editor->append(QStringLiteral("huge again"));
+    QVERIFY(refresh());
+    prompt = window.findChild<QMessageBox *>(QStringLiteral("NddMarkdownLoadPrompt"));
+    QVERIFY(prompt);
+    delete editor;
+    QTRY_VERIFY(!prompt);
+    QCOMPARE(controller.previewStatus().state, PreviewState::NoDocument);
+}
+
+void PreviewControllerDocumentIdentityTest::oversizedBufferCutoffAndSaveAs()
+{
+    QMainWindow window;
+    auto *editor = new QTextEdit(&window);
+    window.setCentralWidget(editor);
+    TestHostAdapter adapter(editor);
+    adapter.simulatedCharCount = 10000000;
+    PreviewController controller(&window, &adapter);
+    auto *dock = window.findChild<MarkdownPreviewDock *>();
+    window.show();
+    dock->show();
+    QTRY_COMPARE(controller.previewStatus().state, PreviewState::Ready);
+    QCOMPARE(adapter.ensureCount, 1);
+    QCOMPARE(adapter.directCount, 0);
+
+    adapter.simulatedCharCount++;
+    editor->append(QStringLiteral("x"));
+    const auto refresh = [&] { return QMetaObject::invokeMethod(&controller, "renderNow", Qt::DirectConnection); };
+    QVERIFY(refresh());
+    QPointer<QMessageBox> prompt = window.findChild<QMessageBox *>(QStringLiteral("NddMarkdownLoadPrompt"));
+    QVERIFY(prompt && prompt->windowTitle().contains(QStringLiteral("injected.md")));
+    QCOMPARE(adapter.ensureCount, 1);
+    auto *status = dock->findChild<QLabel *>(QStringLiteral("NddMarkdownPreviewStatusLabel"));
+    QVERIFY(status && status->text().contains(QStringLiteral("旧快照")));
+    prompt->findChild<QPushButton *>(QStringLiteral("NddMarkdownConfirmLoad"))->click();
+    QTRY_VERIFY(!prompt);
+    QCOMPARE(adapter.directCount, 1);
+
+    adapter.path = QStringLiteral("/virtual/renamed.md");
+    QVERIFY(refresh());
+    prompt = window.findChild<QMessageBox *>(QStringLiteral("NddMarkdownLoadPrompt"));
+    QVERIFY(prompt && prompt->windowTitle().contains(QStringLiteral("renamed.md")));
+    prompt->reject();
+    QTRY_VERIFY(!prompt);
+    QCOMPARE(adapter.directCount, 1);
+    QCOMPARE(controller.previewStatus().state, PreviewState::Paused);
+}
+
+void PreviewControllerDocumentIdentityTest::oversizedConsentDoesNotFollowTabs()
+{
+    Fixture f;
+    QTemporaryDir dir;
+    QFile file(dir.filePath(QStringLiteral("cutoff.md")));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QVERIFY(file.resize(10 * 1024 * 1024));
+    file.close();
+    auto *first = new QsciScintilla(file.fileName(), QStringLiteral("# First"));
+    auto *second = new QsciScintilla(QStringLiteral("second.md"), QStringLiteral("# Second"));
+    f.tabs.addTab(first, QStringLiteral("First"));
+    f.tabs.addTab(second, QStringLiteral("Second"));
+    f.controller.setRefreshMode(RefreshMode::Manual);
+    f.renderNow();
+    QCOMPARE(first->renderCount(), 1);
+    QVERIFY(!f.window.findChild<QMessageBox *>());
+    QVERIFY(file.resize(10 * 1024 * 1024 + 1));
+    first->edit(QStringLiteral("# Huge"));
+    f.renderNow();
+    QPointer<QMessageBox> prompt = f.window.findChild<QMessageBox *>(QStringLiteral("NddMarkdownLoadPrompt"));
+    QVERIFY(prompt);
+    QCOMPARE(f.controller.previewStatus().displayedEditor.data(), first);
+    f.tabs.setCurrentWidget(second);
+    // The active tab changed before its deferred signal has been delivered.
+    prompt->findChild<QPushButton *>(QStringLiteral("NddMarkdownConfirmLoad"))->click();
+    QTRY_VERIFY(!prompt);
+    QCOMPARE(first->renderCount(), 1);
+    QCOMPARE(second->renderCount(), 0);
+    QCOMPARE(f.controller.previewStatus().activeEditor.data(), second);
+    QVERIFY(!f.controller.previewStatus().displayedEditor);
 }
 
 QTEST_MAIN(PreviewControllerDocumentIdentityTest)

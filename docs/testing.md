@@ -46,11 +46,11 @@ ctest --test-dir build -C Release -L multi-window --output-on-failure
 
 | 测试 | 主要覆盖 | 不证明的事项 |
 | --- | --- | --- |
-| `markdownview_host_adapter_tests` | Qt 无障碍读取、手动刷新与编辑器自身连接、预览延迟删除后重建、右键命令匹配 | 完整 Windows 宿主和真实 QScintilla |
+| `markdownview_host_adapter_tests` | Qt 无障碍读取、预览延迟删除后重建、右键命令定位、原生窗口与插件视图隔离 | 完整 Windows 宿主和真实 QScintilla |
 | `markdownview_lifecycle_tests` | Dock／预览销毁顺序、链接与锚点、图片嵌入范围、重复读取与容量限制、日志脱敏、滚动条临界宽度、主题格式和位置、用户滚动取消旧恢复目标 | notepad-- 真实控件销毁顺序、系统 URL 打开器、真实主题视觉 |
-| `markdownview_document_identity_tests` | 快速切换、防抖、后台内容／路径变化后的缓存失效、隐藏 Dock 导出、原子保存、滚动信号传递与位置恢复、慢文档策略跨标签保存 | 真实宿主 ABI、真实磁盘对话框、设备性能结论 |
-| `markdownview_multi_window_tests` | 每窗口控制器、重复初始化、窗口关闭和右键菜单隔离 | notepad-- 多进程或非基线窗口结构 |
-| `markdownview_font_tests` | 宿主配置样本、两份 Windows 便携版的 13 个主题及未知编号、只读与待写缓存、重开时应用配置、默认字体、原生滚轮对照、比例格式、旧快照、缓存和多窗口 | 真实 Windows 路径、宿主保存操作、DPI 视觉和滚轮手感 |
+| `markdownview_document_identity_tests` | 快速切换、防抖、内容／路径变化后的缓存失效、隐藏 Dock 导出、原子保存、滚动位置恢复、慢文档策略、超大文档确认和离屏保存对话框 | 真实宿主 ABI、Windows 原生对话框、设备性能结论 |
+| `markdownview_multi_window_tests` | 每窗口控制器、重复初始化、窗口关闭、右键菜单隔离、保留原生命令和回退视图的独立性 | notepad-- 多进程或非基线窗口结构 |
+| `markdownview_font_tests` | 宿主配置样本、五份 Windows 便携版的主题表及未知版本和编号、只读与待写缓存、重开时应用配置、默认字体、原生滚轮对照、比例格式、旧快照、缓存和多窗口 | Windows 主程序版本读取、真实配置路径、宿主保存操作、DPI 视觉和滚轮手感 |
 | `markdownview_outline_tests` | 标题提取、源行映射、树层级、当前章节和主动导航 | 真实宿主折叠、可访问性接口及键鼠时序 |
 | `markdownview_search_tests` | 搜索菜单打开时销毁窗口、快照搜索、大小写、分批计数、导航、高亮与窗口隔离 | 真实输入法、设备性能及 Windows 交互体验 |
 | `markdownview_code_tests` | 代码块索引、页头定位、折叠、完整复制、换行设置和导出隔离 | 真实系统剪贴板、DPI 和键盘体验 |
@@ -144,7 +144,7 @@ build/refresh-benchmark/refresh_benchmark 100k -platform offscreen
 `tests/fixtures/saved-host-font/` 保留 8 份原始探针对照样本及宿主读回结果、字节哈希。
 它们提供独立于插件实现的预期数据；正式回归不依赖 QScintilla、宿主源码或 build 目录。
 新增异常场景按 2026-09-12 需求采用平台默认与 12 pt，不能照搬旧探针的异常回退行为。
-`tests/fixtures/host-theme-maps/` 保留 3.8.3 和 3.9.0 Windows 便携版主题样本及对应散列。
+`tests/fixtures/host-theme-maps/` 保留 3.8.3 和 3.9.0～3.9.3 Windows 便携版主题样本及对应散列。
 自动化覆盖主题映射、缺失／非法键、QStringList 中文／逗号／转义、用户文件整体优先、
 Default 初始化差异、字体不可用、全局保存后的最终值、源文件清单／哈希与待写 QSettings
 不被冲刷，以及所有成功／失败路径的临时副本清理。
@@ -445,3 +445,28 @@ LF／CRLF／CR。另覆盖键盘、上下文菜单、剪贴板失败与重入、
 | Windows x64 DLL 构建 | passed | [117a786 的 Windows 构建](https://github.com/jiy29104983/markdownviewdd/actions/runs/48930787921)使用 Qt 5.15.2 和 MSVC v142，12 组 369 个有效用例、发布脚本隔离测试均通过。窄侧栏截图宽度为 300 逻辑像素 |
 | Windows 分发包与架构检查 | passed | 已下载 117a786 候选包，比对外层 Artifact 摘要与内层 ZIP 的 SHA256。核实 ZIP 只含 README、LICENSE 和 x64 插件 DLL，并检查插件入口及 Qt 依赖 |
 | notepad-- 真实宿主手测 | passed | 维护者确认 v0.3.0 候选包 117a786 已在真实 Windows notepad-- 中手测通过 |
+
+## v0.3.1 宿主兼容性回归
+
+自动化用例覆盖五个发行版的 61 组主题编号、升级残留文件和未知版本，使用注入的主程序文件版本核对结果。
+右键菜单测试覆盖中英文和未知译名、重复打开、跨窗口与过期命令。文档测试覆盖两个大小阈值及刚超过阈值的情况，
+验证自动打开不弹窗、取消不渲染、编辑和切换标签会使确认失效、隐藏侧栏时确认导出能进入保存对话框并写出 HTML。
+
+### Windows 手测清单
+
+1. 在 notepad-- 3.9.3 插件版 x64 中打开 [示例](../examples/preview-demo.md)，分别从工具菜单、编辑器右键和 `Ctrl+Shift+M` 打开预览。核对中英文菜单、原生转换命令和快捷键，每次只执行所选命令。
+2. 先开原生预览再开侧栏，交换顺序再试。编辑尚未保存的内容，切换标签、最小化再恢复，分别关闭两个预览。检查侧栏的手动刷新、标题定位与代码块折叠。记录宿主版本及所用入口。
+3. 为 Monokai 与 One Dark 分别保存 19 pt 和 21 pt。关闭无衬线阅读字体，重开侧栏，在 100% 缩放下核对两种主题。再用 3.8.3 回归原来的主题编号。
+4. 准备刚好 10 MiB 和略大于 10 MiB 的 Markdown 文件，以及超过 1,000 万字符的未保存缓冲区。核对首次打开、取消、确认、后续手动刷新和隐藏侧栏导出。保存 HTML 后检查内容是否来自最新编辑版本。
+
+### 2026-12-12 验证记录
+
+| 验证层次 | 状态 | 范围 |
+| --- | --- | --- |
+| 静态检查 | passed | [宿主接口和发行包主题表](host-compatibility.md)、三处版本号、Markdown 本地链接、`git diff --check` |
+| Linux Release 构建与自动化 | passed | Qt 5.15.18、GCC 15.2，CMake 与 qmake 构建通过。12 组共 416 个有效用例，已排除初始化和清理。发布脚本隔离测试通过 |
+| Linux Debug 检查 | passed | 最终 ASan 和 UBSan 回归 12 组 416 例通过。早期并行构建期间 5 MiB 查找测试有一次超时，保留原超时值后复跑通过。未启用泄漏检查 |
+| QScintilla 控件与导出 | passed | 42 项控件检查与 13 个导航场景通过。离屏窗口使用真实 QScintilla 标准菜单和模拟的宿主命令，验证两种入口互不触发。磁盘占位文件为 11 MiB，确认后从短缓冲区导出未保存的内容，未测量 11 MiB 全文排版耗时 |
+| Windows x64 DLL 构建 | not run | 本地环境为 Linux，尚未使用 Qt 5.15.2 与 MSVC v142 构建本版 |
+| Windows 分发包与架构检查 | not run | 尚无本版 Windows 候选包 |
+| 真实 Windows notepad-- 手测 | not verified | v0.3.1 在 3.9.3 的版本识别、字体、菜单共存、确认与导出流程仍待实机验证 |
