@@ -11,6 +11,7 @@ SOURCES += \
     src/source_navigation.cpp \
     src/code_block_index.cpp \
     src/code_block_tools.cpp \
+    src/html_export.cpp \
     src/heading_index.cpp \
     src/heading_outline.cpp \
     src/preview_search.cpp \
@@ -25,6 +26,8 @@ HEADERS += \
     src/source_navigation.h \
     src/code_block_index.h \
     src/code_block_tools.h \
+    src/html_export.h \
+    src/markdown_blocks.h \
     src/heading_index.h \
     src/heading_outline.h \
     src/preview_search.h \
@@ -39,8 +42,10 @@ HEADERS += \
 
 RESOURCES += resources/markdownview.qrc
 
+DEFINES += NDD_MARKDOWN_VIEW_VERSION=\\\"0.2.11\\\"
+
 win32 {
-    DEFINES += UNICODE _UNICODE NDD_MARKDOWN_VIEW_VERSION=\\\"0.2.11\\\"
+    DEFINES += UNICODE _UNICODE
     QMAKE_CXXFLAGS += /utf-8
     DESTDIR = $$PWD/build/plugin
 }

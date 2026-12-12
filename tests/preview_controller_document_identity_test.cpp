@@ -140,6 +140,8 @@ private slots:
     void init();
     void reorganizedMenuSharesReadingActions();
     void previewScrollCannotMoveNewActiveEditor();
+    void previewScrollCannotMoveCachedEditor();
+    void previewScrollCanCloseEditor();
     void manualRefreshUsesCurrentTab();
     void rapidSwitchAndTypingKeepLatestDocument();
     void hiddenDockExportRefreshesLatestDocument();
@@ -175,6 +177,10 @@ private slots:
     void automaticFirstOpenRetainsExistingLargeFilePolicy();
     void persistedPreferencesRestoreAcrossFixtures();
     void unsavedLargeBufferTriggersProtection();
+    void automaticProtectionRechecksSizeAfterDebounce();
+    void manualRefreshRechecksBufferSize();
+    void bufferThresholdCountsUnicodeScalars();
+    void editorClosedDuringSizeCheckCancelsRender();
 
 private:
     std::unique_ptr<QTemporaryDir> m_settingsDir;
@@ -219,25 +225,20 @@ public:
             m_textEdit = new QTextEdit(m_preview);
             layout->addWidget(m_textEdit);
             m_textEdit->setMarkdown(QStringLiteral("# Injected adapter"));
-            result.created = true;
+            result.rendered = true;
         }
         result.window = m_preview;
         result.textEdit = m_textEdit;
         return result;
     }
-    bool refreshPreview(QWidget *, qint64 *durationMs, QString *error) override
+    bool refreshPreview(QWidget *, PreviewResult &preview) override
     {
-        if (durationMs) {
-            *durationMs = 0;
-        }
         ++m_refreshCount;
         if (failRefresh) {
             if (mutateOnFailure) {
                 m_textEdit->setPlainText(QStringLiteral("Partially overwritten document"));
             }
-            if (error) {
-                *error = QStringLiteral("模拟宿主更新失败");
-            }
+            preview.error = QStringLiteral("模拟宿主更新失败");
             return false;
         }
         m_textEdit->setMarkdown(QStringLiteral("# Recovered snapshot"));
@@ -246,10 +247,23 @@ public:
         }
         return true;
     }
-    bool disconnectImmediateRefresh(QWidget *, bool) override { return false; }
     bool previewIsCurrent(QWidget *) const override { return m_current; }
     void setPreviewCurrent(QWidget *, bool current) override { m_current = current; }
-    qint64 sourceCharacterCount(QWidget *) const override { return simulatedCharCount; }
+    qint64 sourceCharacterCount(QWidget *) const override
+    {
+        ++countRequests;
+        if (onCount) {
+            onCount();
+        }
+        return simulatedCharCount;
+    }
+    SourceReadResult readSource(QWidget *editor) const override
+    {
+        if (simulatedSource.isNull()) {
+            return HostAdapter::readSource(editor);
+        }
+        return {simulatedSource, QString(), true};
+    }
     bool releasePreview(QWidget *, QString *) override
     {
         if (m_preview) {
@@ -266,10 +280,13 @@ public:
     bool failRefresh = false;
     bool mutateOnFailure = false;
     qint64 simulatedCharCount = -1;
+    QString simulatedSource;
+    mutable int countRequests = 0;
+    std::function<void()> onCount;
     std::function<void()> onRefresh;
 
 private:
-    QWidget *m_editor = nullptr;
+    QPointer<QWidget> m_editor;
     QWidget *m_preview = nullptr;
     QTextEdit *m_textEdit = nullptr;
     int m_refreshCount = 0;
@@ -427,6 +444,54 @@ void PreviewControllerDocumentIdentityTest::previewScrollCannotMoveNewActiveEdit
     editorB->verticalScrollBar()->setValue(81);
     fixture.pollEditor();
     QCOMPARE(previewTextEdit->verticalScrollBar()->value(), 23);
+}
+
+void PreviewControllerDocumentIdentityTest::previewScrollCannotMoveCachedEditor()
+{
+    Fixture fixture;
+    auto *a = new QsciScintilla(QStringLiteral("a.md"), longMarkdown(QStringLiteral("# A")));
+    auto *b = new QsciScintilla(QStringLiteral("b.md"), longMarkdown(QStringLiteral("# B")));
+    fixture.tabs.addTab(a, QStringLiteral("A"));
+    fixture.tabs.addTab(b, QStringLiteral("B"));
+    fixture.tabs.setCurrentWidget(b);
+    fixture.renderNow();
+    b->verticalScrollBar()->setValue(17);
+    fixture.tabs.setCurrentWidget(a);
+    fixture.renderNow();
+
+    // Deliver A's pending scroll after B becomes active but before the
+    // controller processes the queued tab notification.
+    fixture.tabs.setCurrentWidget(b);
+    QCOMPARE(fixture.controller.previewStatus().displayedEditor.data(), a);
+    QVERIFY(QMetaObject::invokeMethod(fixture.dock(), "previewScrollRatioChanged",
+                                     Qt::DirectConnection, Q_ARG(double, 1.0)));
+    QCOMPARE(fixture.controller.previewStatus().displayedEditor.data(), b);
+    QCOMPARE(fixture.controller.previewStatus().state, PreviewState::Ready);
+    QCOMPARE(b->verticalScrollBar()->value(), 17);
+    QCOMPARE(b->renderCount(), 1);
+
+    // A new event belonging to B remains valid.
+    QVERIFY(QMetaObject::invokeMethod(fixture.dock(), "previewScrollRatioChanged",
+                                     Qt::DirectConnection, Q_ARG(double, 0.5)));
+    QCOMPARE(b->verticalScrollBar()->value(), 50);
+}
+
+void PreviewControllerDocumentIdentityTest::previewScrollCanCloseEditor()
+{
+    Fixture fixture;
+    auto *editor = new QsciScintilla(QStringLiteral("a.md"), longMarkdown(QStringLiteral("# A")));
+    fixture.tabs.addTab(editor, QStringLiteral("A"));
+    fixture.renderNow();
+    editor->verticalScrollBar()->setValue(0);
+    connect(editor->verticalScrollBar(), &QScrollBar::valueChanged, &fixture.window, [&]() {
+        fixture.tabs.removeTab(fixture.tabs.indexOf(editor));
+        delete editor;
+    });
+    QVERIFY(QMetaObject::invokeMethod(fixture.dock(), "previewScrollRatioChanged",
+                                     Qt::DirectConnection, Q_ARG(double, 0.8)));
+    const PreviewStatus status = fixture.controller.previewStatus();
+    QCOMPARE(status.state, PreviewState::NoDocument);
+    QVERIFY(!status.displayedEditor);
 }
 
 void PreviewControllerDocumentIdentityTest::manualRefreshUsesCurrentTab()
@@ -1507,7 +1572,7 @@ void PreviewControllerDocumentIdentityTest::unsavedLargeBufferTriggersProtection
     auto *editor = new QTextEdit(&window);
     window.setCentralWidget(editor);
     TestHostAdapter adapter(editor);
-    adapter.simulatedCharCount = 1024LL * 1024LL;
+    adapter.simulatedCharCount = 1000000;
     PreviewController controller(&window, &adapter);
     auto *dock = window.findChild<MarkdownPreviewDock *>();
     QVERIFY(dock);
@@ -1524,11 +1589,102 @@ void PreviewControllerDocumentIdentityTest::unsavedLargeBufferTriggersProtection
     QCOMPARE(adapter.refreshCount(), 0);
     editor->setPlainText(QStringLiteral("# Updated"));
     QCOMPARE(controller.previewStatus().state, PreviewState::Paused);
-    QTest::qWait(350);
+    QTest::qWait(450);
     QCOMPARE(adapter.refreshCount(), 0);
     QMetaObject::invokeMethod(&controller, "renderNow", Qt::DirectConnection);
     QCOMPARE(adapter.refreshCount(), 1);
     QVERIFY(dockExportAction->isEnabled());
+}
+
+void PreviewControllerDocumentIdentityTest::automaticProtectionRechecksSizeAfterDebounce()
+{
+    QMainWindow window;
+    auto *editor = new QTextEdit(&window);
+    window.setCentralWidget(editor);
+    TestHostAdapter adapter(editor);
+    adapter.simulatedCharCount = 999999;
+    PreviewController controller(&window, &adapter);
+    window.show();
+    window.findChild<MarkdownPreviewDock *>()->show();
+    QVERIFY(QMetaObject::invokeMethod(&controller, "renderNow", Qt::DirectConnection));
+    QVERIFY(!controller.previewStatus().performanceProtected);
+
+    const int initialRequests = adapter.countRequests;
+    adapter.simulatedCharCount = 1000000;
+    for (int i = 0; i < 5; ++i) {
+        editor->append(QString::number(i));
+    }
+    QCOMPARE(adapter.countRequests, initialRequests);
+    QTRY_COMPARE_WITH_TIMEOUT(controller.previewStatus().state, PreviewState::Paused, 1200);
+    QCOMPARE(adapter.countRequests, initialRequests + 1);
+    QCOMPARE(adapter.refreshCount(), 0);
+
+    adapter.simulatedCharCount = 999999;
+    editor->clear();
+    QCOMPARE(adapter.countRequests, initialRequests + 1);
+    QTRY_COMPARE_WITH_TIMEOUT(controller.previewStatus().state, PreviewState::Ready, 1200);
+    QVERIFY(!controller.previewStatus().performanceProtected);
+    QCOMPARE(adapter.refreshCount(), 1);
+}
+
+void PreviewControllerDocumentIdentityTest::manualRefreshRechecksBufferSize()
+{
+    QMainWindow window;
+    auto *editor = new QTextEdit(&window);
+    TestHostAdapter adapter(editor);
+    adapter.simulatedCharCount = 0;
+    PreviewController controller(&window, &adapter);
+    controller.setRefreshMode(RefreshMode::Manual);
+    const int initialRequests = adapter.countRequests;
+    adapter.simulatedCharCount = 1000000;
+    editor->append(QStringLiteral("large"));
+    QCOMPARE(adapter.countRequests, initialRequests);
+    QVERIFY(QMetaObject::invokeMethod(&controller, "renderNow", Qt::DirectConnection));
+    QVERIFY(controller.previewStatus().performanceProtected);
+
+    adapter.simulatedCharCount = 999999;
+    editor->clear();
+    QVERIFY(QMetaObject::invokeMethod(&controller, "renderNow", Qt::DirectConnection));
+    QVERIFY(!controller.previewStatus().performanceProtected);
+    QCOMPARE(controller.previewStatus().mode, RefreshMode::Manual);
+}
+
+void PreviewControllerDocumentIdentityTest::bufferThresholdCountsUnicodeScalars()
+{
+    QMainWindow window;
+    auto *editor = new QTextEdit(&window);
+    TestHostAdapter adapter(editor);
+    PreviewController controller(&window, &adapter);
+    controller.setRefreshMode(RefreshMode::Manual);
+
+    // A supplementary character is one scalar but occupies two UTF-16 units.
+    adapter.simulatedSource = QString(999998, QLatin1Char('a')) + QStringLiteral("\U0001F600");
+    QCOMPARE(adapter.simulatedSource.size(), 1000000);
+    QVERIFY(QMetaObject::invokeMethod(&controller, "renderNow", Qt::DirectConnection));
+    QVERIFY(!controller.previewStatus().performanceProtected);
+    adapter.simulatedSource += QLatin1Char('b');
+    QVERIFY(QMetaObject::invokeMethod(&controller, "renderNow", Qt::DirectConnection));
+    QVERIFY(controller.previewStatus().performanceProtected);
+    QVERIFY(controller.previewStatus().protectionReason.contains(QStringLiteral("100 万字符")));
+}
+
+void PreviewControllerDocumentIdentityTest::editorClosedDuringSizeCheckCancelsRender()
+{
+    QMainWindow window;
+    auto *editor = new QTextEdit(&window);
+    window.setCentralWidget(editor);
+    TestHostAdapter adapter(editor);
+    PreviewController controller(&window, &adapter);
+    window.show();
+    window.findChild<MarkdownPreviewDock *>()->show();
+    adapter.simulatedCharCount = 1000000;
+    adapter.onCount = [editor]() { delete editor; };
+    QVERIFY(QMetaObject::invokeMethod(&controller, "renderScheduled", Qt::DirectConnection));
+    const PreviewStatus status = controller.previewStatus();
+    QCOMPARE(status.state, PreviewState::NoDocument);
+    QVERIFY(!status.performanceProtected);
+    QVERIFY(!status.displayedEditor);
+    QCOMPARE(adapter.refreshCount(), 0);
 }
 
 QTEST_MAIN(PreviewControllerDocumentIdentityTest)

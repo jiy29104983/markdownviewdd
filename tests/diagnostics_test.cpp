@@ -15,6 +15,7 @@ private slots:
     void initializationIsIdempotentAndWindowsAreDistinct();
     void rotatesAtConfiguredCapacityAndRetainsThreeGenerations();
     void unwritableLocationDoesNotCrash();
+    void messagesAreBoundedToOneLine();
     void pathIdentityDoesNotExposeParentDirectory();
 };
 
@@ -80,6 +81,28 @@ void DiagnosticsTest::unwritableLocationDoesNotCrash()
     Diagnostics::initialize();
     Diagnostics::write(nullptr, QStringLiteral("silently ignored"), Diagnostics::Level::Error);
     QVERIFY(QFileInfo(regularFilePath).isFile());
+
+    QVERIFY(regularFile.remove());
+    Diagnostics::write(nullptr, QStringLiteral("retry"));
+    QFile log(Diagnostics::logFilePath());
+    QVERIFY(log.open(QIODevice::ReadOnly));
+    const QByteArray content = log.readAll();
+    QVERIFY(content.contains("Markdown Preview diagnostic log"));
+    QVERIFY(content.contains("retry"));
+}
+
+void DiagnosticsTest::messagesAreBoundedToOneLine()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Diagnostics::configureForTesting(directory.path(), 4096);
+    Diagnostics::write(nullptr, QStringLiteral("begin\r\nnext") + QString(2000, 'x') + QStringLiteral("tail"));
+    QFile log(Diagnostics::logFilePath());
+    QVERIFY(log.open(QIODevice::ReadOnly | QIODevice::Text));
+    const QByteArray content = log.readAll();
+    QVERIFY(content.contains("begin  next"));
+    QVERIFY(!content.contains("tail"));
+    QVERIFY(content.size() < 2000);
 }
 
 void DiagnosticsTest::pathIdentityDoesNotExposeParentDirectory()

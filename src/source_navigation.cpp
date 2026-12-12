@@ -26,6 +26,20 @@ QAccessibleTextInterface *textInterface(QWidget *editor)
 }
 }
 
+int unicodeScalarCount(QStringView text)
+{
+    // Count surrogate pairs without allocating a UCS-4 copy of the document.
+    const int units = static_cast<int>(text.size());
+    int count = units;
+    const QChar *data = text.data();
+    for (int i = 1; i < units; ++i) {
+        if (data[i].isLowSurrogate() && data[i - 1].isHighSurrogate()) {
+            --count;
+        }
+    }
+    return count;
+}
+
 qint64 readAccessibleCharacterCount(QWidget *editor)
 {
     const QPointer<QWidget> guard(editor);
@@ -45,11 +59,11 @@ SourceReadResult readAccessibleSource(QWidget *editor)
         return {QString(), message("宿主未提供源码读取能力。"), false};
     }
     const int count = text->characterCount();
-    if (count < 0) {
+    if (!guard || count < 0) {
         return {QString(), message("宿主返回了无效的源码长度。"), false};
     }
     const QString source = count == 0 ? QString() : text->text(0, count);
-    if (!guard || source.toUcs4().size() != count) {
+    if (!guard || unicodeScalarCount(source) != count) {
         return {QString(), message("源码读取期间内容失效或字符计数不一致。"), false};
     }
     return {source, QString(), true};

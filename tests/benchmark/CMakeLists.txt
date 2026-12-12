@@ -21,6 +21,9 @@ add_executable(refresh_benchmark
     "${MARKDOWNVIEW_SOURCE_DIR}/src/code_block_index.cpp"
     "${MARKDOWNVIEW_SOURCE_DIR}/src/code_block_tools.cpp"
     "${MARKDOWNVIEW_SOURCE_DIR}/resources/markdownview.qrc")
+if(EXISTS "${MARKDOWNVIEW_SOURCE_DIR}/src/html_export.cpp")
+    target_sources(refresh_benchmark PRIVATE "${MARKDOWNVIEW_SOURCE_DIR}/src/html_export.cpp")
+endif()
 target_include_directories(refresh_benchmark PRIVATE "${MARKDOWNVIEW_SOURCE_DIR}/src")
 target_link_libraries(refresh_benchmark PRIVATE Qt5::Core Qt5::Gui Qt5::Widgets)
 target_compile_definitions(refresh_benchmark PRIVATE NDD_MARKDOWN_VIEW_VERSION="benchmark")

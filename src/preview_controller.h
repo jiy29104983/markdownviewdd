@@ -1,7 +1,7 @@
 #pragma once
 
 #include "preview_status.h"
-#include "saved_markdown_font.h"
+#include "host_adapter.h"
 #include "heading_index.h"
 #include "code_block_index.h"
 
@@ -12,6 +12,7 @@
 #include <QPointer>
 #include <QtGlobal>
 
+struct HtmlSnapshot;
 class QAction;
 class QEvent;
 class MarkdownPreviewDock;
@@ -19,7 +20,6 @@ class QMenu;
 class QTimer;
 class QTextEdit;
 class QWidget;
-class HostAdapter;
 
 class PreviewController final : public QObject
 {
@@ -56,6 +56,8 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+    enum class RenderRequest { Initial, Automatic, Manual, Export };
+
     struct PreviewCacheEntry {
         QPointer<QWidget> editor;
         QString filePath;
@@ -71,11 +73,12 @@ private:
         QString error;
         quint64 contentVersion = 0;
         quint64 renderedVersion = 0;
-        quint64 headingVersion = 0;
         QVector<HeadingRecord> headings;
         QVector<CodeBlockRecord> codeBlocks;
         QString mappingError;
         bool sourceExceedsLimit = false;
+
+        void discardSnapshot();
     };
 
     void beginPreviewOpen();
@@ -89,18 +92,16 @@ private:
     void markPreviewPending();
     void scheduleRender(bool allowInitialRender);
     void scheduleAutomaticRender();
-    void refreshSourceSizePolicy(PreviewCacheEntry *entry);
-    void updateLargeDocumentPolicy(qint64 renderDurationMs);
-    bool fileExceedsAutomaticRefreshLimit() const;
+    bool measureDocumentSize();
+    void updateLargeDocumentPolicy();
     bool isPreviewCurrent() const;
-    bool renderCurrentDocument(bool allowHiddenDock,
-                               bool forceHostUpdate = false);
+    bool renderCurrentDocument(RenderRequest request);
+    HtmlSnapshot captureCurrentHtml();
     void updateExportActionState();
     void publishStatus();
     void showCachedPreviewOrMessage();
-    bool automaticRenderAllowed(bool allowInitialRender) const;
-    QString protectionReason() const;
-    bool activateNativePreview(bool forceHostUpdate, bool *performedFullRender);
+    bool automaticRenderPending() const;
+    bool activateNativePreview(bool forceHostUpdate, HostAdapter::PreviewResult &preview);
     void rememberCurrentPreviewScroll();
     void touchPreviewCache(QWidget *editor);
     void enforcePreviewCacheLimit();
@@ -145,7 +146,8 @@ private:
     QMetaObject::Connection m_editorScrollRangeConnection;
     qint64 m_lastRenderDurationMs = 0;
     RefreshMode m_refreshMode = RefreshMode::Automatic;
-    bool m_performanceProtected = false;
+    qint64 m_fileBytes = 0;
+    QString m_protectionReason;
     bool m_renderInProgress = false;
     bool m_scheduledInitialRender = false;
     QPointer<QWidget> m_scheduledEditor;

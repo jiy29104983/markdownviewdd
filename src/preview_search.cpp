@@ -83,17 +83,19 @@ protected:
     }
     void contextMenuEvent(QContextMenuEvent *event) override
     {
-        QMenu menu(this);
-        auto *undoAction = menu.addAction(tr("撤销"), this, &QLineEdit::undo);
+        // The host can destroy the input while its menu is open.
+        auto *menu = new QMenu(this);
+        menu->setAttribute(Qt::WA_DeleteOnClose);
+        auto *undoAction = menu->addAction(tr("撤销"), this, &QLineEdit::undo);
         undoAction->setEnabled(isUndoAvailable());
-        auto *redoAction = menu.addAction(tr("重做"), this, &QLineEdit::redo);
+        auto *redoAction = menu->addAction(tr("重做"), this, &QLineEdit::redo);
         redoAction->setEnabled(isRedoAvailable());
-        menu.addSeparator();
-        menu.addAction(tr("剪切"), this, &QLineEdit::cut)->setEnabled(hasSelectedText());
-        menu.addAction(tr("复制"), this, &QLineEdit::copy)->setEnabled(hasSelectedText());
-        menu.addAction(tr("粘贴"), this, [this]() { insertQuery(QApplication::clipboard()->text()); });
-        menu.addAction(tr("全选"), this, &QLineEdit::selectAll);
-        menu.exec(event->globalPos());
+        menu->addSeparator();
+        menu->addAction(tr("剪切"), this, &QLineEdit::cut)->setEnabled(hasSelectedText());
+        menu->addAction(tr("复制"), this, &QLineEdit::copy)->setEnabled(hasSelectedText());
+        menu->addAction(tr("粘贴"), this, [this]() { insertQuery(QApplication::clipboard()->text()); });
+        menu->addAction(tr("全选"), this, &QLineEdit::selectAll);
+        menu->popup(event->globalPos());
     }
     void dropEvent(QDropEvent *event) override
     {

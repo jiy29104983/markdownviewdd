@@ -1,6 +1,7 @@
 #include "host_adapter.h"
 
 #include <QAction>
+#include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QDynamicPropertyChangeEvent>
 #include <QMainWindow>
@@ -21,7 +22,6 @@ constexpr auto kFilePathProperty = "filePath";
 constexpr auto kNativePreviewClassName = "MarkdownViewClass";
 constexpr auto kNativeTextEditObjectName = "textEdit";
 constexpr auto kNativePreviewProperty = "_markdownview_native_preview";
-constexpr auto kNativePreviewOwnerHook = "_markdownview_owner_hook";
 constexpr auto kNativePreviewCurrent = "_markdownview_preview_current";
 constexpr auto kContextActionBridge = "_markdownview_sidebar_bridge";
 constexpr auto kViewMarkdownSlot = "on_viewMarkdown";
@@ -111,7 +111,11 @@ public:
         }
         QString text = action->text();
         text.remove(QLatin1Char('&'));
-        return text.contains(QStringLiteral("markdown"), Qt::CaseInsensitive);
+        const QString translated = QCoreApplication::translate("ScintillaEditView", "Markdown View");
+        return text == translated || text.compare(QStringLiteral("Markdown View"), Qt::CaseInsensitive) == 0 ||
+            text.compare(QStringLiteral("Markdown Preview"), Qt::CaseInsensitive) == 0 ||
+            text.compare(QStringLiteral("预览 Markdown"), Qt::CaseInsensitive) == 0 ||
+            text.compare(QStringLiteral("Markdown"), Qt::CaseInsensitive) == 0;
     }
 
     bool bridgeMarkdownContextAction(QAction *action,
@@ -121,7 +125,7 @@ public:
             return false;
         }
         action->setProperty(kContextActionBridge, true);
-        return QObject::disconnect(action, nullptr, editor, nullptr);
+        return QObject::disconnect(action, SIGNAL(triggered(bool)), editor, nullptr);
     }
 
     PreviewResult ensurePreview(QWidget *editor) override
@@ -132,70 +136,73 @@ public:
             return result;
         }
 
-        QWidget *preview = nativePreview(editor);
-        if (!preview) {
-            QElapsedTimer elapsed;
-            elapsed.start();
-            const bool invoked = QMetaObject::invokeMethod(
-                editor, kViewMarkdownSlot, Qt::DirectConnection);
-            result.durationMs = elapsed.elapsed();
-            if (!invoked) {
-                result.error = QStringLiteral("宿主未响应 on_viewMarkdown");
-                return result;
-            }
-            result.created = true;
-            preview = editor->findChild<QWidget *>(
-                QString::fromLatin1(kNativePreviewClassName));
-        }
-
-        disconnectImmediateRefresh(editor, true);
-        if (!preview) {
-            result.error = QStringLiteral("宿主未创建 MarkdownView");
+        result.window = nativePreview(editor);
+        if (result.window) {
+            result.textEdit = previewTextEdit(result.window);
             return result;
         }
 
-        editor->setProperty(kNativePreviewProperty,
-                            QVariant::fromValue(static_cast<QObject *>(preview)));
-        installOwnershipHooks(editor, preview);
-        preparePreviewWindow(preview);
-
-        result.window = preview;
-        result.textEdit = preview->findChild<QTextEdit *>(
-            QString::fromLatin1(kNativeTextEditObjectName));
-        if (!result.textEdit) {
-            result.error = QStringLiteral("宿主 MarkdownView 缺少 textEdit");
+        // Calling on_viewMarkdown installs a typed textChanged -> editor
+        // connection. Qt cannot remove just that connection by slot name.
+        // Use the same Qt renderer directly when the source is available.
+        QElapsedTimer elapsed;
+        elapsed.start();
+        const QPointer<QWidget> guard(editor);
+        result.source = readSource(editor);
+        if (!guard) {
+            result.error = QStringLiteral("编辑器已关闭");
+            return result;
         }
+        if (result.source.available) {
+            auto *view = new QTextEdit(editor);
+            view->setReadOnly(true);
+            view->setObjectName(QString::fromLatin1(kNativeTextEditObjectName));
+            view->setMarkdown(result.source.text);
+            result.window = view;
+            result.textEdit = view;
+        } else {
+            if (!QMetaObject::invokeMethod(editor, kViewMarkdownSlot, Qt::DirectConnection) || !guard) {
+                result.error = QStringLiteral("宿主未响应 on_viewMarkdown");
+                return result;
+            }
+            result.window = editor->findChild<QWidget *>(QString::fromLatin1(kNativePreviewClassName));
+            if (!result.window) {
+                result.error = QStringLiteral("宿主未创建 MarkdownView");
+                return result;
+            }
+            result.textEdit = previewTextEdit(result.window);
+            if (!result.textEdit) {
+                result.error = QStringLiteral("宿主 MarkdownView 缺少 textEdit");
+                return result;
+            }
+            preparePreviewWindow(result.window);
+        }
+        result.durationMs = elapsed.elapsed();
+        result.rendered = true;
+        editor->setProperty(kNativePreviewProperty,
+                            QVariant::fromValue(static_cast<QObject *>(result.window)));
+        installOwnershipHooks(editor, result.window);
         return result;
     }
 
-    bool refreshPreview(QWidget *editor, qint64 *durationMs,
-                        QString *error) override
+    bool refreshPreview(QWidget *editor, PreviewResult &preview) override
     {
-        if (!editor) {
-            if (error) {
-                *error = QStringLiteral("没有活动编辑器");
-            }
-            return false;
-        }
         QElapsedTimer elapsed;
         elapsed.start();
-        const bool updated = QMetaObject::invokeMethod(
-            editor, kUpdateMarkdownSlot, Qt::DirectConnection);
-        if (durationMs) {
-            *durationMs = elapsed.elapsed();
-        }
-        if (!updated && error) {
-            *error = QStringLiteral("宿主未响应 on_updataMarkdown");
-        }
-        return updated;
-    }
-
-    bool disconnectImmediateRefresh(QWidget *editor, bool force) override
-    {
-        if (!editor || (!force && !nativePreview(editor))) {
+        if (preview.window == preview.textEdit) {
+            const QPointer<QTextEdit> view(preview.textEdit);
+            preview.source = readSource(editor);
+            if (!preview.source.available || !view) {
+                preview.error = preview.source.error;
+                return false;
+            }
+            view->setMarkdown(preview.source.text);
+        } else if (!QMetaObject::invokeMethod(editor, kUpdateMarkdownSlot, Qt::DirectConnection)) {
+            preview.error = QStringLiteral("宿主未响应 on_updataMarkdown");
             return false;
         }
-        return QObject::disconnect(editor, SIGNAL(textChanged()), editor, nullptr);
+        preview.durationMs = elapsed.elapsed();
+        return true;
     }
 
     bool previewIsCurrent(QWidget *editor) const override
@@ -226,7 +233,6 @@ public:
             return true;
         }
 
-        // The host uses a QPointer and recreates the preview after deferred deletion.
         QObject::disconnect(editor, &QObject::destroyed,
                             preview, &QObject::deleteLater);
         preview->hide();
@@ -235,31 +241,28 @@ public:
     }
 
 private:
-    QWidget *nativePreview(QWidget *editor) const
+    static QWidget *nativePreview(QWidget *editor)
     {
-        if (!editor) {
-            return nullptr;
+        return qobject_cast<QWidget *>(editor->property(kNativePreviewProperty).value<QObject *>());
+    }
+
+    static QTextEdit *previewTextEdit(QWidget *window)
+    {
+        if (auto *view = qobject_cast<QTextEdit *>(window)) {
+            return view;
         }
-        QObject *stored = editor->property(kNativePreviewProperty).value<QObject *>();
-        QWidget *preview = qobject_cast<QWidget *>(stored);
-        return preview ? preview : editor->findChild<QWidget *>(
-            QString::fromLatin1(kNativePreviewClassName));
+        return window->findChild<QTextEdit *>(QString::fromLatin1(kNativeTextEditObjectName));
     }
 
     static void installOwnershipHooks(QWidget *editor, QWidget *preview)
     {
-        if (preview->property(kNativePreviewOwnerHook).toBool()) {
-            return;
-        }
-        QPointer<QWidget> guardedEditor(editor);
-        QObject::connect(preview, &QObject::destroyed, editor, [guardedEditor]() {
-            if (guardedEditor) {
-                guardedEditor->setProperty(kNativePreviewProperty, QVariant());
+        QObject::connect(preview, &QObject::destroyed, editor, [editor](QObject *oldPreview) {
+            // A replacement can already be attached when deleteLater runs.
+            if (editor->property(kNativePreviewProperty).value<QObject *>() == oldPreview) {
+                editor->setProperty(kNativePreviewProperty, QVariant());
             }
         });
-        QObject::connect(editor, &QObject::destroyed,
-                         preview, &QObject::deleteLater);
-        preview->setProperty(kNativePreviewOwnerHook, true);
+        QObject::connect(editor, &QObject::destroyed, preview, &QObject::deleteLater);
     }
 
     static void preparePreviewWindow(QWidget *preview)

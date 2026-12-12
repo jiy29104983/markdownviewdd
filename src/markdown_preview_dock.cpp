@@ -27,6 +27,7 @@
 #include <QFont>
 #include <QFontDatabase>
 #include <QFontInfo>
+#include <QFontMetricsF>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QImageReader>
@@ -34,10 +35,8 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QMessageBox>
-#include <QMimeDatabase>
 #include <QPalette>
 #include <QPixmap>
-#include <QRegularExpression>
 #include <QSaveFile>
 #include <QScrollBar>
 #include <QSignalBlocker>
@@ -168,6 +167,12 @@ QSizeF imageNaturalSize(QTextDocument *document, const QTextImageFormat &format)
     return QSizeF();
 }
 
+bool isSupportedScheme(const QString &scheme)
+{
+    return scheme == QStringLiteral("http") || scheme == QStringLiteral("https") ||
+        scheme == QStringLiteral("mailto") || scheme == QStringLiteral("file");
+}
+
 qreal headingRatio(int level)
 {
     static const qreal ratios[] = {1.0, 2.0, 1.75, 1.50, 1.30, 1.15, 1.05};
@@ -224,97 +229,6 @@ void applyFrameStyle(QTextFrame *frame, const QPalette &palette)
     }
 }
 
-QString decodeQtHtmlAttribute(QString value)
-{
-    // QTextDocument::toHtml() escapes these four characters in attributes.
-    // Decode only that serialization, without HTML text whitespace folding;
-    // ampersands must be last so a literal entity in a filename stays literal.
-    return value.replace(QStringLiteral("&quot;"), QStringLiteral("\""))
-        .replace(QStringLiteral("&gt;"), QStringLiteral(">"))
-        .replace(QStringLiteral("&lt;"), QStringLiteral("<"))
-        .replace(QStringLiteral("&amp;"), QStringLiteral("&"));
-}
-
-QByteArray portableHtmlSnapshot(const QTextDocument *document, const QObject *context)
-{
-    if (!document) {
-        return QByteArray();
-    }
-
-    QString html = CodeBlockTools::htmlForExport(document);
-    // Qt writes src first. Do not scan later attributes: alt/title text may
-    // itself contain something resembling a src attribute.
-    const QRegularExpression imageSourcePattern(
-        QStringLiteral("(<img\\s+src\\s*=\\s*)(?:\"([^\"]*)\"|'([^']*)')"),
-        QRegularExpression::CaseInsensitiveOption);
-    QList<QPair<int, QPair<int, QString>>> replacements;
-    QStringList missingResources;
-    qint64 embeddedBytes = 0;
-
-    QRegularExpressionMatchIterator matches = imageSourcePattern.globalMatch(html);
-    while (matches.hasNext()) {
-        const QRegularExpressionMatch match = matches.next();
-        const int sourceCapture = match.capturedStart(2) >= 0 ? 2 : 3;
-        const QString source = decodeQtHtmlAttribute(match.captured(sourceCapture));
-        const QUrl sourceUrl(source);
-        if (!sourceUrl.scheme().isEmpty() &&
-            sourceUrl.scheme().compare(QStringLiteral("file"), Qt::CaseInsensitive) != 0) {
-            continue;
-        }
-
-        QUrl resolvedUrl = sourceUrl.isRelative()
-            ? document->baseUrl().resolved(sourceUrl)
-            : sourceUrl;
-        resolvedUrl.setFragment(QString());
-        resolvedUrl.setQuery(QString());
-        const QString localPath = resolvedUrl.toLocalFile();
-        QFile imageFile(localPath);
-        if (localPath.isEmpty() || !imageFile.open(QIODevice::ReadOnly)) {
-            missingResources.append(source);
-            continue;
-        }
-
-        const QByteArray imageBytes = imageFile.readAll();
-        const QString mimeType = QMimeDatabase().mimeTypeForFile(
-            localPath, QMimeDatabase::MatchContent).name();
-        if (imageBytes.isEmpty() || !mimeType.startsWith(QStringLiteral("image/"))) {
-            missingResources.append(source);
-            continue;
-        }
-
-        const QString dataUrl = QStringLiteral("data:%1;base64,%2")
-            .arg(mimeType, QString::fromLatin1(imageBytes.toBase64()));
-        replacements.append(qMakePair(
-            match.capturedStart(sourceCapture),
-            qMakePair(match.capturedLength(sourceCapture), dataUrl)));
-        embeddedBytes += imageBytes.size();
-    }
-
-    for (auto it = replacements.crbegin(); it != replacements.crend(); ++it) {
-        html.replace(it->first, it->second.first, it->second.second);
-    }
-
-    if (!missingResources.isEmpty()) {
-        missingResources.removeDuplicates();
-        const QString comment = QStringLiteral(
-            "\n<!-- markdownview-export: local images not embedded: %1 -->\n")
-            .arg(missingResources.join(QStringLiteral(", "))
-                .toHtmlEscaped()
-                .replace(QStringLiteral("--"), QStringLiteral("&#45;&#45;")));
-        const int bodyEnd = html.lastIndexOf(QStringLiteral("</body>"), -1,
-                                             Qt::CaseInsensitive);
-        html.insert(bodyEnd >= 0 ? bodyEnd : html.size(), comment);
-        Diagnostics::write(context,
-            QStringLiteral("HTML export kept %1 unavailable local image reference(s): %2")
-                .arg(missingResources.size())
-                .arg(missingResources.join(QStringLiteral(", "))));
-    }
-    Diagnostics::write(context,
-        QStringLiteral("HTML export embedded %1 local image(s), source bytes=%2")
-            .arg(replacements.size())
-            .arg(embeddedBytes));
-    return html.toUtf8();
-}
 }
 
 MarkdownPreviewDock::MarkdownPreviewDock(QWidget *parent)
@@ -342,13 +256,8 @@ MarkdownPreviewDock::MarkdownPreviewDock(QWidget *parent)
     auto *toolbarLayout = new QHBoxLayout(toolbar);
     toolbarLayout->setContentsMargins(10, 4, 10, 4);
 
-    m_wrapCode = ReadingSettings::codeVisualWrap();
-    m_useSansFont = ReadingSettings::useSansFont();
-    m_headingIndent = ReadingSettings::headingIndent();
-    m_relaxedLineHeight = ReadingSettings::relaxedLineHeight();
-    m_limitReadingWidth = ReadingSettings::limitReadingWidth();
-    m_outlineWanted = ReadingSettings::outlineVisible();
-    m_outlineOnRight = ReadingSettings::outlineOnRight();
+    m_outlineWanted = ReadingSettings::outlineVisible.load();
+    m_outlineOnRight = ReadingSettings::outlineOnRight.load();
     m_outlineWidth = ReadingSettings::outlineWidth();
 
     m_dockOwner = qobject_cast<QMainWindow *>(parent);
@@ -453,11 +362,6 @@ MarkdownPreviewDock::MarkdownPreviewDock(QWidget *parent)
     m_feedbackTimer = new QTimer(this);
     m_feedbackTimer->setSingleShot(true);
     m_feedbackTimer->setInterval(kFeedbackAutoHideMs);
-    connect(m_feedbackTimer, &QTimer::timeout, this, [this]() {
-        if (m_feedbackLabel) {
-            m_feedbackLabel->hide();
-        }
-    });
 
     m_outlineSaveTimer = new QTimer(this);
     m_outlineSaveTimer->setSingleShot(true);
@@ -529,6 +433,7 @@ MarkdownPreviewDock::MarkdownPreviewDock(QWidget *parent)
     m_errorRow->hide();
     layout->addWidget(m_errorRow);
     m_feedbackLabel = new QLabel(container);
+    connect(m_feedbackTimer, &QTimer::timeout, m_feedbackLabel, &QLabel::hide);
     m_feedbackLabel->setObjectName(QStringLiteral("NddMarkdownLinkFeedback"));
     m_feedbackLabel->setTextFormat(Qt::PlainText);
     m_feedbackLabel->setWordWrap(false);
@@ -603,7 +508,7 @@ MarkdownPreviewDock::MarkdownPreviewDock(QWidget *parent)
             const QSignalBlocker blocker(m_outlineButton);
             m_outlineButton->setChecked(show);
         }
-        if (!ReadingSettings::setOutlineVisible(show)) {
+        if (!ReadingSettings::outlineVisible.save(show)) {
             setNavigationFeedback(tr("大纲显隐已应用，但无法保存偏好。"));
         }
         updateResponsiveLayout();
@@ -628,18 +533,17 @@ MarkdownPreviewDock::MarkdownPreviewDock(QWidget *parent)
 
     auto addReadingOption = [this, settingsMenu](const QString &text, const QString &objectName,
                                                  const QString &tooltip, bool &target,
-                                                 bool (*saver)(bool)) {
+                                                 ReadingSettings::BooleanSetting setting) {
+        target = setting.load();
         auto *action = settingsMenu->addAction(text);
         action->setObjectName(objectName);
         action->setCheckable(true);
         action->setChecked(target);
-        if (!tooltip.isEmpty()) {
-            action->setToolTip(tooltip);
-        }
-        connect(action, &QAction::toggled, this, [this, &target, saver](bool enabled) {
+        action->setToolTip(tooltip);
+        connect(action, &QAction::toggled, this, [this, &target, setting](bool enabled) {
             preserveLayoutTarget();
             target = enabled;
-            const bool savedOk = saver(enabled);
+            const bool savedOk = setting.save(enabled);
             ++m_styleRevision;
             refreshDocumentStyle(m_previewEditor, m_previewContentVersion);
             m_layoutSyncTimer->start();
@@ -647,24 +551,23 @@ MarkdownPreviewDock::MarkdownPreviewDock(QWidget *parent)
                 setNavigationFeedback(tr("阅读设置已应用，但无法保存偏好；重开后可能恢复默认。"));
             }
         });
-        return action;
     };
 
     addReadingOption(tr("代码块自动换行"), QStringLiteral("NddMarkdownCodeWrap"),
                      tr("关闭后保持长行，按需使用预览水平滚动条"),
-                     m_wrapCode, &ReadingSettings::setCodeVisualWrap);
+                     m_wrapCode, ReadingSettings::codeVisualWrap);
     addReadingOption(tr("使用无衬线阅读字体"), QStringLiteral("NddMarkdownSansReadingFont"),
                      tr("使用更适合正文阅读的无衬线字体，代码仍保持等宽"),
-                     m_useSansFont, &ReadingSettings::setUseSansFont);
+                     m_useSansFont, ReadingSettings::useSansFont);
     addReadingOption(tr("标题层级缩进"), QStringLiteral("NddMarkdownHeadingIndent"),
                      tr("按 H1～H6 层级递进缩进标题，关闭时与正文左对齐"),
-                     m_headingIndent, &ReadingSettings::setHeadingIndent);
+                     m_headingIndent, ReadingSettings::headingIndent);
     addReadingOption(tr("舒适行距"), QStringLiteral("NddMarkdownRelaxedLineHeight"),
                      tr("适当拉开普通段落与引用行距以提升可读性"),
-                     m_relaxedLineHeight, &ReadingSettings::setRelaxedLineHeight);
+                     m_relaxedLineHeight, ReadingSettings::relaxedLineHeight);
     addReadingOption(tr("限制阅读宽度"), QStringLiteral("NddMarkdownLimitReadingWidth"),
                      tr("在宽窗口中限制正文最大宽度并居中排版"),
-                     m_limitReadingWidth, &ReadingSettings::setLimitReadingWidth);
+                     m_limitReadingWidth, ReadingSettings::limitReadingWidth);
 
     settingsMenu->addSeparator();
     m_exportAction = settingsMenu->addAction(tr("导出 HTML(&E)…"));
@@ -789,11 +692,9 @@ MarkdownPreviewDock::~MarkdownPreviewDock()
     delete m_search;
     m_search = nullptr;
     m_headingTimer->stop();
-    if (m_feedbackTimer) {
-        m_feedbackTimer->stop();
-    }
-    if (m_outlineSaveTimer) {
-        m_outlineSaveTimer->stop();
+    m_feedbackTimer->stop();
+    if (m_outlineSaveTimer->isActive()) {
+        ReadingSettings::setOutlineWidth(m_outlineWidth);
     }
     disconnect(m_headingScrollConnection);
     m_layoutSyncTimer->stop();
@@ -923,14 +824,18 @@ bool MarkdownPreviewDock::hasDisplayedPreviewFor(QWidget *editor,
         m_nativePreview && m_nativeTextEdit && !m_nativePreview->isHidden();
 }
 
-QByteArray MarkdownPreviewDock::htmlSnapshotFor(
-    QWidget *editor, quint64 contentVersion) const
+HtmlSnapshot MarkdownPreviewDock::captureHtml(QWidget *editor, quint64 contentVersion) const
 {
     if (!hasPreviewFor(editor, contentVersion)) {
-        return QByteArray();
+        return {};
     }
+    const QTextDocument *document = m_nativeTextEdit->document();
+    return {CodeBlockTools::htmlForExport(document), document->baseUrl(), m_currentFilePath};
+}
 
-    return portableHtmlSnapshot(m_nativeTextEdit->document(), this);
+QByteArray MarkdownPreviewDock::htmlSnapshotFor(QWidget *editor, quint64 contentVersion) const
+{
+    return captureHtml(editor, contentVersion).encode(this).html;
 }
 
 void MarkdownPreviewDock::handleNativePreviewDestroyed()
@@ -972,9 +877,7 @@ void MarkdownPreviewDock::setDocumentInfo(const QString &filePath,
     m_documentLabel->setToolTip(m_documentDetails);
     setWindowTitle(m_documentName.isEmpty() ? tr("预览") : tr("预览 · %1").arg(m_documentName));
     updateResponsiveLayout();
-    if (m_feedbackTimer) {
-        m_feedbackTimer->stop();
-    }
+    m_feedbackTimer->stop();
     m_feedbackLabel->hide();
 }
 
@@ -998,9 +901,7 @@ void MarkdownPreviewDock::setRefreshStatus(const QString &status,
 
 void MarkdownPreviewDock::setExportEnabled(bool enabled)
 {
-    if (m_exportAction) {
-        m_exportAction->setEnabled(enabled);
-    }
+    m_exportAction->setEnabled(enabled);
 }
 
 void MarkdownPreviewDock::setRefreshMode(RefreshMode mode)
@@ -1059,9 +960,6 @@ void MarkdownPreviewDock::updateHoverFeedback(const QString &anchor)
         return;
     }
     m_hoveredAnchor = anchor;
-    if (!m_statusLabel) {
-        return;
-    }
     if (anchor.isEmpty()) {
         m_statusLabel->setText(m_savedStatusText);
         m_statusLabel->setToolTip(m_statusDetails);
@@ -1140,7 +1038,7 @@ void MarkdownPreviewDock::setSyncScrolling(bool enabled)
         m_preservedScrollEditor = nullptr;
         m_preservedScrollVersion = 0;
         m_hasPreservedScrollRatio = false;
-    } else if (m_layoutSyncTimer) {
+    } else {
         m_layoutSyncTimer->stop();
     }
 }
@@ -1202,7 +1100,7 @@ void MarkdownPreviewDock::setReadingFont(const QFont &font, qreal zoom)
 void MarkdownPreviewDock::refreshDocumentStyle(QWidget *editor,
                                                quint64 contentVersion)
 {
-    if (hasDisplayedPreviewFor(editor, contentVersion) && m_nativeTextEdit) {
+    if (hasDisplayedPreviewFor(editor, contentVersion)) {
         const bool keepPreserved = m_hasPreservedScrollRatio &&
             m_preservedScrollEditor == editor &&
             m_preservedScrollVersion == contentVersion &&
@@ -1290,7 +1188,17 @@ bool MarkdownPreviewDock::applyDocumentStyle(QTextEdit *textEdit)
             document->rootFrame()->setFrameFormat(rootFormat);
         }
     }
-    const int viewportWidth = textEdit->isVisible() ? textEdit->viewport()->width() : 0;
+    // An as-needed vertical scrollbar must not change the width used to
+    // decide whether to centre text or how tall a fitted image will be.
+    // Otherwise a document near one screen high can alternate between fitting
+    // and overflowing on every viewport resize, without any user input.
+    const int viewportWidth = textEdit->isVisible() ? textEdit->maximumViewportSize().width() : 0;
+    const int scrollBarReserve = textEdit->verticalScrollBarPolicy() == Qt::ScrollBarAsNeeded
+        ? textEdit->verticalScrollBar()->sizeHint().width() : 0;
+    // QTextDocument scales image dimensions and margins for its paint device.
+    // Convert the available pixels back to document units before fitting.
+    const int imageViewportWidth = qFloor(qMax(0, viewportWidth - scrollBarReserve) *
+        QFontMetricsF(bodyFont).fontDpi() / textEdit->viewport()->logicalDpiY());
     qreal horizontalMargin = kDefaultDocumentMargin;
     if (m_limitReadingWidth && viewportWidth > kReadingWidthViewportThreshold) {
         horizontalMargin = qMax<qreal>(kDefaultDocumentMargin,
@@ -1300,7 +1208,7 @@ bool MarkdownPreviewDock::applyDocumentStyle(QTextEdit *textEdit)
     const bool rootHorizontalMatch = qFuzzyCompare(rootFormat.leftMargin(), horizontalMargin) &&
         qFuzzyCompare(rootFormat.rightMargin(), horizontalMargin);
     const bool imageWidthMatch = !hasImages ||
-        document->property(kImageViewportWidthProperty).toInt() == viewportWidth;
+        document->property(kImageViewportWidthProperty).toInt() == imageViewportWidth;
     if (textEdit->palette() == colors &&
         textEdit->font().pointSizeF() == bodyFont.pointSizeF() &&
         textEdit->font().family() == bodyFont.family() &&
@@ -1344,7 +1252,6 @@ bool MarkdownPreviewDock::applyDocumentStyle(QTextEdit *textEdit)
         const int headingLevel = blockFormat.headingLevel();
         const int quoteLevel = blockFormat.property(QTextFormat::BlockQuoteLevel).toInt();
         const bool codeBlock = isCodeBlockFormat(blockFormat);
-        const qreal points = bodyFont.pointSizeF() * headingRatio(headingLevel);
         if (headingLevel > 0) {
             blockFormat.setTopMargin(headingLevel == 1 ? 16.0 : (headingLevel == 2 ? 14.0 : 11.0));
             blockFormat.setBottomMargin(6.0);
@@ -1382,23 +1289,15 @@ bool MarkdownPreviewDock::applyDocumentStyle(QTextEdit *textEdit)
                 blockFormat.setTopMargin(0.0);
             }
             blockFormat.setBottomMargin(end ? 6.0 : 0.0);
+            blockFormat.clearProperty(QTextFormat::LineHeight);
+            blockFormat.clearProperty(QTextFormat::LineHeightType);
             if (terminal) {
-                blockFormat.clearProperty(QTextFormat::LineHeight);
-                blockFormat.clearProperty(QTextFormat::LineHeightType);
                 blockFormat.setProperty(CodeBlockTools::TerminalPaddingProperty, true);
-            } else if (blockFormat.hasProperty(CodeBlockTools::TerminalPaddingProperty) ||
-                       blockFormat.lineHeightType() != QTextBlockFormat::SingleHeight) {
+            } else {
                 blockFormat.clearProperty(CodeBlockTools::TerminalPaddingProperty);
-                blockFormat.clearProperty(QTextFormat::LineHeight);
-                blockFormat.clearProperty(QTextFormat::LineHeightType);
             }
-        } else if (headingLevel == 0) {
-            if (m_relaxedLineHeight) {
-                blockFormat.setLineHeight(140.0, QTextBlockFormat::ProportionalHeight);
-            } else if (blockFormat.lineHeightType() != QTextBlockFormat::SingleHeight) {
-                blockFormat.clearProperty(QTextFormat::LineHeight);
-                blockFormat.clearProperty(QTextFormat::LineHeightType);
-            }
+        } else if (headingLevel == 0 && m_relaxedLineHeight) {
+            blockFormat.setLineHeight(140.0, QTextBlockFormat::ProportionalHeight);
         } else if (blockFormat.lineHeightType() != QTextBlockFormat::SingleHeight) {
             blockFormat.clearProperty(QTextFormat::LineHeight);
             blockFormat.clearProperty(QTextFormat::LineHeightType);
@@ -1407,19 +1306,8 @@ bool MarkdownPreviewDock::applyDocumentStyle(QTextEdit *textEdit)
         if (block.blockFormat() != blockFormat) {
             blockCursor.setBlockFormat(blockFormat);
         }
-        if (codeBlock && blockFormat.hasProperty(CodeBlockTools::TerminalPaddingProperty)) {
-            QTextCharFormat termChar = block.charFormat();
-            if (!qFuzzyCompare(termChar.fontPointSize(), 4.0)) {
-                termChar.setFontPointSize(4.0);
-                blockCursor.setBlockCharFormat(termChar);
-            }
-        } else if (!blockFormat.hasProperty(CodeBlockTools::TerminalPaddingProperty) &&
-                   block.text().isEmpty() &&
-                   qFuzzyCompare(block.charFormat().fontPointSize(), 4.0)) {
-            QTextCharFormat restoredChar = block.charFormat();
-            restoredChar.clearProperty(QTextFormat::FontPointSize);
-            blockCursor.setBlockCharFormat(restoredChar);
-        }
+        const qreal points = codeBlock && blockFormat.hasProperty(CodeBlockTools::TerminalPaddingProperty)
+            ? 4.0 : bodyFont.pointSizeF() * headingRatio(headingLevel);
         auto styledFormat = [&](QTextCharFormat format) {
             // Qt 5.15.2 imports code with setFont(systemFont(FixedFont)); on
             // Windows that QFont can have fixedPitch()==false. Its explicit
@@ -1488,8 +1376,8 @@ bool MarkdownPreviewDock::applyDocumentStyle(QTextEdit *textEdit)
                     : (natural.width() > 0.0 && origW > 0.0
                         ? natural.height() * (origW / natural.width()) : natural.height());
                 const qreal availWidth = viewportWidth >= 200
-                    ? qMax(120.0, static_cast<qreal>(viewportWidth) - 2.0 * horizontalMargin - 16.0 -
-                                      blockFormat.leftMargin() - blockFormat.rightMargin())
+                    ? qMax(120.0, imageViewportWidth - 2.0 * horizontalMargin -
+                                      16.0 - blockFormat.leftMargin() - blockFormat.rightMargin())
                     : 0.0;
                 if (availWidth > 0.0 && baseW > availWidth && baseH > 0.0) {
                     imageFormat.setWidth(availWidth);
@@ -1530,7 +1418,7 @@ bool MarkdownPreviewDock::applyDocumentStyle(QTextEdit *textEdit)
     document->setProperty(kStyleRevision, QVariant::fromValue(m_styleRevision));
     document->setProperty(kDocumentRevision, document->revision());
     document->setProperty(kHasImagesProperty, foundImage);
-    document->setProperty(kImageViewportWidthProperty, viewportWidth);
+    document->setProperty(kImageViewportWidthProperty, imageViewportWidth);
     textEdit->viewport()->update();
     return true;
 }
@@ -1636,34 +1524,42 @@ double MarkdownPreviewDock::scrollRatio() const
 }
 
 bool MarkdownPreviewDock::saveHtmlSnapshot(QWidget *dialogParent,
-                                           const QByteArray &html,
-                                           const QString &sourceFilePath)
+                                           const HtmlSnapshot &snapshot)
 {
-    if (html.isEmpty()) {
-        return false;
-    }
-
-    const QFileInfo sourceInfo(sourceFilePath);
+    const QFileInfo sourceInfo(snapshot.sourceFilePath);
     const QString suggestedName = sourceInfo.completeBaseName().isEmpty()
         ? QStringLiteral("preview.html")
         : sourceInfo.completeBaseName() + QStringLiteral(".html");
     const QString initialPath = sourceInfo.absoluteDir().exists()
         ? sourceInfo.absoluteDir().filePath(suggestedName)
         : suggestedName;
-
+    const QString directory = tr("HTML · 嵌入文档目录及子目录的图片 (*.html *.htm)");
+    const QString allLocal = tr("HTML · 嵌入全部本地图片 (*.html *.htm)");
+    const QString references = tr("HTML · 仅保留图片链接 (*.html *.htm)");
+    QString selected = directory;
+    const QPointer<MarkdownPreviewDock> guard(this);
     const QString targetPath = QFileDialog::getSaveFileName(
         dialogParent, tr("导出 Markdown 预览"), initialPath,
-        tr("HTML 文件 (*.html *.htm)"));
-    if (targetPath.isEmpty()) {
+        QStringList{directory, allLocal, references}.join(QStringLiteral(";;")), &selected);
+    if (!guard || targetPath.isEmpty()) {
         return false;
     }
 
+    ImageExportOptions options;
+    if (selected == allLocal) {
+        options.scope = ImageScope::AllLocal;
+    } else if (selected == references) {
+        options.scope = ImageScope::ReferencesOnly;
+    }
+    const HtmlExportResult result = snapshot.encode(this, options);
     QString errorMessage;
-    if (!writeHtmlSnapshot(html, targetPath, &errorMessage)) {
+    if (!writeHtmlSnapshot(result.html, targetPath, &errorMessage)) {
         QMessageBox::warning(dialogParent, tr("导出失败"), errorMessage);
         return false;
     }
-
+    if (result.skipped) {
+        setNavigationFeedback(tr("已导出，%1 个图片链接未嵌入，详见 HTML 注释。").arg(result.skipped));
+    }
     return true;
 }
 
@@ -1827,11 +1723,8 @@ void MarkdownPreviewDock::openLink(const QUrl &url)
         resolved = baseUrlForFile(m_currentFilePath).resolved(resolved);
     }
 
-    const QString scheme = resolved.scheme().toLower();
-    if (scheme == QStringLiteral("http") ||
-        scheme == QStringLiteral("https") ||
-        scheme == QStringLiteral("mailto") ||
-        scheme == QStringLiteral("file")) {
+    const QString scheme = resolved.scheme();
+    if (isSupportedScheme(scheme)) {
         if (!m_urlOpener || !m_urlOpener(resolved)) {
             showLinkFailure(resolved, tr("系统未能打开此链接"));
         }
@@ -1984,17 +1877,12 @@ bool MarkdownPreviewDock::scrollNativeToAnchor(const QString &anchor)
 void MarkdownPreviewDock::showLinkFailure(const QUrl &url,
                                           const QString &reason)
 {
-    Diagnostics::write(this,
-        QStringLiteral("link open rejected or failed: %1 (%2)")
-            .arg(url.toDisplayString(), reason));
-    if (m_feedbackLabel) {
-        m_feedbackLabel->setText(tr("链接未打开：%1").arg(reason));
-        m_feedbackLabel->setToolTip(url.toDisplayString());
-        m_feedbackLabel->show();
-        if (m_feedbackTimer) {
-            m_feedbackTimer->start();
-        }
-    }
+    const QString scheme = url.scheme();
+    const QString category = scheme.isEmpty() ? QStringLiteral("anchor")
+        : isSupportedScheme(scheme) ? scheme : QStringLiteral("other");
+    Diagnostics::write(this, QStringLiteral("link open failed, scheme=%1").arg(category));
+    setNavigationFeedback(tr("链接未打开：%1").arg(reason));
+    m_feedbackLabel->setToolTip(url.toDisplayString());
 }
 
 QString MarkdownPreviewDock::loadStyleSheet() const
@@ -2209,7 +2097,7 @@ void MarkdownPreviewDock::setOutlineOnRight(bool right)
     }
     preserveLayoutTarget();
     m_outlineOnRight = right;
-    if (!ReadingSettings::setOutlineOnRight(right)) {
+    if (!ReadingSettings::outlineOnRight.save(right)) {
         setNavigationFeedback(tr("大纲位置已切换，但无法保存偏好。"));
     }
     m_outlinePositionMenu->setTitle(right ? tr("大纲位置：右侧(&P)") : tr("大纲位置：左侧(&P)"));
@@ -2228,12 +2116,10 @@ void MarkdownPreviewDock::setNavigationFeedback(const QString &message)
     m_feedbackLabel->setText(message);
     m_feedbackLabel->setToolTip(message);
     m_feedbackLabel->setVisible(!message.isEmpty());
-    if (m_feedbackTimer) {
-        if (message.isEmpty()) {
-            m_feedbackTimer->stop();
-        } else {
-            m_feedbackTimer->start();
-        }
+    if (message.isEmpty()) {
+        m_feedbackTimer->stop();
+    } else {
+        m_feedbackTimer->start();
     }
 }
 

@@ -2,6 +2,7 @@
 
 #include "preview_status.h"
 #include "heading_index.h"
+#include "html_export.h"
 #include "code_block_index.h"
 
 #include <QByteArray>
@@ -48,6 +49,7 @@ public:
     void invalidatePreview();
     void markPreviewStale();
     bool hasPreviewFor(QWidget *editor, quint64 contentVersion) const;
+    HtmlSnapshot captureHtml(QWidget *editor, quint64 contentVersion) const;
     QByteArray htmlSnapshotFor(QWidget *editor,
                                quint64 contentVersion) const;
     void showMessage(const QString &title, const QString &message);
@@ -64,8 +66,7 @@ public:
     void refreshDocumentStyle(QWidget *editor, quint64 contentVersion);
     void scrollToRatio(double ratio);
     double scrollRatio() const;
-    bool saveHtmlSnapshot(QWidget *dialogParent, const QByteArray &html,
-                          const QString &sourceFilePath);
+    bool saveHtmlSnapshot(QWidget *dialogParent, const HtmlSnapshot &snapshot);
     static bool writeHtmlSnapshot(const QByteArray &html,
                                   const QString &targetPath,
                                   QString *errorMessage = nullptr);

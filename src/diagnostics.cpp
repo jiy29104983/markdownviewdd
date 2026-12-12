@@ -111,7 +111,6 @@ bool ensureInitialized(State &value)
     if (value.initialized) {
         return true;
     }
-    value.initialized = true;
     QDir().mkpath(value.directory.isEmpty() ? QDir::tempPath() : value.directory);
     if (QFileInfo::exists(filePath(value))) {
         rotate(value);
@@ -121,6 +120,7 @@ bool ensureInitialized(State &value)
         return false;
     }
     writeHeader(file);
+    value.initialized = true;
     return true;
 }
 } // namespace
@@ -162,10 +162,12 @@ void write(const QObject *context, const QString &message, Level level)
         return;
     }
 
+    const QString detail = message.left(1024).replace(QLatin1Char('\n'), QLatin1Char(' '))
+        .replace(QLatin1Char('\r'), QLatin1Char(' '));
     const QString line = QStringLiteral("%1 | pid=%2 | %3 | %4 | %5\n")
                              .arg(QDateTime::currentDateTime().toString(Qt::ISODateWithMs))
                              .arg(QCoreApplication::applicationPid())
-                             .arg(windowId(value, context), levelName(level), message);
+                             .arg(windowId(value, context), levelName(level), detail);
     const QByteArray bytes = line.toUtf8();
     QFileInfo info(filePath(value));
     if (value.maximumBytes > 0 && info.exists() &&

@@ -1,7 +1,6 @@
 #include "preview_controller.h"
 
 #include "diagnostics.h"
-#include "host_adapter.h"
 #include "markdown_preview_dock.h"
 #include "ndd_plugin_api.h"
 #include "reading_settings.h"
@@ -34,8 +33,17 @@ constexpr int kMaximumRenderDebounceMs = 2000;
 constexpr int kRenderDurationMultiplier = 3;
 constexpr qint64 kSlowRenderThresholdMs = 750;
 constexpr qint64 kLargeDocumentThresholdBytes = 1024 * 1024;
-constexpr qint64 kLargeDocumentThresholdChars = 1024 * 1024;
+constexpr int kLargeDocumentThresholdChars = 1000000;
 constexpr int kNativePreviewCacheCapacity = 3;
+}
+
+void PreviewController::PreviewCacheEntry::discardSnapshot()
+{
+    renderedVersion = 0;
+    snapshotFilePath.clear();
+    headings = QVector<HeadingRecord>();
+    codeBlocks = QVector<CodeBlockRecord>();
+    mappingError.clear();
 }
 
 PreviewController::PreviewController(QWidget *notepad, HostAdapter *hostAdapter)
@@ -46,7 +54,7 @@ PreviewController::PreviewController(QWidget *notepad, HostAdapter *hostAdapter)
 {
     Diagnostics::write(this, QStringLiteral("PreviewController constructor entered"));
     m_refreshMode = ReadingSettings::refreshMode();
-    m_syncScrolling = ReadingSettings::syncScrolling();
+    m_syncScrolling = ReadingSettings::syncScrolling.load();
     m_dock = new MarkdownPreviewDock(notepad);
     if (auto *mainWindow = qobject_cast<QMainWindow *>(notepad)) {
         mainWindow->addDockWidget(ReadingSettings::dockArea(), m_dock);
@@ -117,8 +125,7 @@ PreviewController::PreviewController(QWidget *notepad, HostAdapter *hostAdapter)
         m_previewEditor = nullptr;
         m_renderedVersion = 0;
         if (PreviewCacheEntry *entry = previewCacheEntry(m_editor.data())) {
-            entry->renderedVersion = 0;
-            entry->codeBlocks.clear();
+            entry->discardSnapshot();
         }
         m_hostAdapter->setPreviewCurrent(m_editor.data(), false);
         showCachedPreviewOrMessage();
@@ -162,10 +169,6 @@ PreviewController::PreviewController(QWidget *notepad, HostAdapter *hostAdapter)
             scheduleRender(true);
         } else {
             m_renderTimer->stop();
-            if (m_hostAdapter->disconnectImmediateRefresh(m_editor.data())) {
-                Diagnostics::write(this,
-                    QStringLiteral("host immediate refresh disconnected while dock hidden"));
-            }
         }
         updatePollTimerState();
     });
@@ -276,7 +279,7 @@ bool PreviewController::installMenu(QMenu *rootMenu)
 bool PreviewController::eventFilter(QObject *watched, QEvent *event)
 {
     QWidget *input = qobject_cast<QWidget *>(watched);
-    if (event && input && m_editor && m_dock && m_syncScrolling &&
+    if (input && m_editor && m_dock && m_syncScrolling &&
         (input == m_editor || m_editor->isAncestorOf(input)) &&
         m_dock->hasNavigationTarget()) {
         const bool scrollKey = event->type() == QEvent::KeyPress &&
@@ -306,8 +309,8 @@ bool PreviewController::eventFilter(QObject *watched, QEvent *event)
         }
     }
 
-    if (event && event->type() == QEvent::Show) {
-        QMenu *menu = qobject_cast<QMenu *>(watched);
+    auto *menu = event->type() == QEvent::Show ? qobject_cast<QMenu *>(watched) : nullptr;
+    if (menu) {
         QWidget *current = m_hostAdapter->currentEditor();
         if (m_hostAdapter->isEditorContextMenu(menu, current)) {
             if (current != m_editor) {
@@ -322,10 +325,6 @@ bool PreviewController::eventFilter(QObject *watched, QEvent *event)
 
 void PreviewController::bridgeEditorContextMenu(QMenu *menu)
 {
-    if (!menu) {
-        return;
-    }
-
     const QList<QAction *> actions = menu->actions();
     for (QAction *action : actions) {
         if (!m_hostAdapter->isMarkdownContextAction(action)) {
@@ -368,11 +367,7 @@ void PreviewController::showPreviewFromNativeAction()
 void PreviewController::pollEditor()
 {
     ensureHostEventConnection();
-    synchronizeActiveEditor();
-
-    if (m_dock && m_dock->isVisible() && m_syncScrolling) {
-        updateSynchronizedScroll();
-    }
+    updateSynchronizedScroll();
 }
 
 void PreviewController::ensureHostEventConnection()
@@ -395,15 +390,8 @@ void PreviewController::onEditorTextChanged()
     if (!changedEditor) {
         return;
     }
-    // The plugin connection is installed before the host preview connection.
-    // Recheck on every edit so a host action cannot silently restore its
-    // synchronous full-document renderer.
-    if (m_hostAdapter->disconnectImmediateRefresh(changedEditor)) {
-        Diagnostics::write(this,
-            QStringLiteral("host immediate refresh reconnected; disconnected on edit"));
-    }
-    m_hostAdapter->setPreviewCurrent(changedEditor, false);
     if (changedEditor != m_editor) {
+        m_hostAdapter->setPreviewCurrent(changedEditor, false);
         if (PreviewCacheEntry *entry = previewCacheEntry(changedEditor)) {
             entry->contentVersion = ++m_nextContentVersion;
             entry->error.clear();
@@ -414,30 +402,18 @@ void PreviewController::onEditorTextChanged()
     scheduleAutomaticRender();
 }
 
-bool PreviewController::automaticRenderAllowed(bool allowInitialRender) const
+bool PreviewController::automaticRenderPending() const
 {
-    if (m_refreshMode != RefreshMode::Automatic || m_renderInProgress ||
-        !m_editor || !isMarkdownDocument(m_editorFilePath) ||
-        !m_dock || !m_dock->isVisible() || isPreviewCurrent()) {
-        return false;
-    }
-    if (!m_performanceProtected) {
-        return true;
-    }
-    // Large documents may render once on opening; edits and mode changes stay paused.
-    if (allowInitialRender) {
-        for (const PreviewCacheEntry &entry : m_previewCache) {
-            if (entry.editor == m_editor) {
-                return !entry.hasRendered;
-            }
-        }
-    }
-    return false;
+    // A paused buffer can shrink. Recheck its size only after typing stops.
+    return m_refreshMode == RefreshMode::Automatic && !m_renderInProgress &&
+        m_editor && m_previewState != PreviewState::Unsupported &&
+        m_dock && m_dock->isVisible() && !isPreviewCurrent() &&
+        m_lastRenderDurationMs < kSlowRenderThresholdMs;
 }
 
 void PreviewController::scheduleRender(bool allowInitialRender)
 {
-    if (!automaticRenderAllowed(allowInitialRender)) {
+    if (!automaticRenderPending()) {
         m_renderTimer->stop();
         return;
     }
@@ -453,7 +429,6 @@ void PreviewController::scheduleRender(bool allowInitialRender)
 
 void PreviewController::scheduleAutomaticRender()
 {
-    updateLargeDocumentPolicy(m_lastRenderDurationMs);
     scheduleRender(false);
     publishStatus();
 }
@@ -465,18 +440,10 @@ void PreviewController::renderScheduled()
     const bool allowInitialRender = m_scheduledInitialRender;
     synchronizeActiveEditor();
     if (!scheduledEditor || scheduledEditor != m_editor ||
-        scheduledVersion != m_contentVersion) {
+        scheduledVersion != m_contentVersion || !automaticRenderPending()) {
         return;
     }
-    if (PreviewCacheEntry *entry = previewCacheEntry(m_editor.data())) {
-        refreshSourceSizePolicy(entry);
-    }
-    updateLargeDocumentPolicy(m_lastRenderDurationMs);
-    if (!automaticRenderAllowed(allowInitialRender)) {
-        publishStatus();
-        return;
-    }
-    renderCurrentDocument(false);
+    renderCurrentDocument(allowInitialRender ? RenderRequest::Initial : RenderRequest::Automatic);
 }
 
 void PreviewController::setRefreshMode(RefreshMode mode)
@@ -506,28 +473,14 @@ PreviewStatus PreviewController::previewStatus() const
     status.filePath = m_editorFilePath;
     status.contentVersion = m_contentVersion;
     status.displayedVersion = m_renderedVersion;
-    status.performanceProtected = m_performanceProtected;
-    status.protectionReason = protectionReason();
+    status.performanceProtected = !m_protectionReason.isEmpty();
+    status.protectionReason = m_protectionReason;
     status.error = m_lastHostError;
     if (status.state == PreviewState::Pending &&
-        m_refreshMode == RefreshMode::Automatic && m_performanceProtected) {
+        m_refreshMode == RefreshMode::Automatic && status.performanceProtected) {
         status.state = PreviewState::Paused;
     }
     return status;
-}
-
-QString PreviewController::protectionReason() const
-{
-    if (!m_performanceProtected) {
-        return QString();
-    }
-    if (m_lastRenderDurationMs >= kSlowRenderThresholdMs) {
-        return tr("最近完整渲染耗时达到 750 ms，后续自动刷新受性能保护限制。");
-    }
-    if (fileExceedsAutomaticRefreshLimit()) {
-        return tr("文件大小达到 1 MiB，后续自动刷新受性能保护限制。");
-    }
-    return tr("文档内容达到 100 万字符，后续自动刷新受性能保护限制。");
 }
 
 void PreviewController::publishStatus()
@@ -588,22 +541,23 @@ void PreviewController::publishStatus()
 
 void PreviewController::renderNow()
 {
-    renderCurrentDocument(true, true);
+    renderCurrentDocument(RenderRequest::Manual);
 }
 
-bool PreviewController::renderCurrentDocument(bool allowHiddenDock,
-                                              bool forceHostUpdate)
+bool PreviewController::renderCurrentDocument(RenderRequest request)
 {
     // Synchronous host callbacks can process events. Never start a nested render.
     if (m_renderInProgress) {
         return false;
     }
-    synchronizeActiveEditor();
+    const bool automatic = request == RenderRequest::Initial || request == RenderRequest::Automatic;
+    if (!automatic) {
+        synchronizeActiveEditor();
+    }
     m_renderTimer->stop();
     m_scheduledEditor = nullptr;
     QScopedValueRollback<bool> rendering(m_renderInProgress, true);
-    if (!m_dock || (!allowHiddenDock && !m_dock->isVisible())) {
-        Diagnostics::write(this, QStringLiteral("renderNow skipped: dock hidden"));
+    if (!m_dock) {
         return false;
     }
 
@@ -616,14 +570,29 @@ bool PreviewController::renderCurrentDocument(bool allowHiddenDock,
 
     QPointer<QWidget> renderEditor = m_editor;
     const quint64 renderVersion = m_contentVersion;
+    const bool measuredSource = measureDocumentSize();
+    synchronizeActiveEditor();
+    if (!renderEditor || renderEditor != m_editor || renderVersion != m_contentVersion) {
+        QTimer::singleShot(0, this, &PreviewController::scheduleAutomaticRender);
+        return false;
+    }
+    if (automatic) {
+        const PreviewCacheEntry *entry = previewCacheEntry(renderEditor);
+        const bool firstOpen = request == RenderRequest::Initial && entry && !entry->hasRendered;
+        if (m_refreshMode != RefreshMode::Automatic || !m_dock->isVisible() ||
+            (!m_protectionReason.isEmpty() && !firstOpen)) {
+            publishStatus();
+            return false;
+        }
+    }
     double preservedScrollRatio = 0.0;
     const bool preserveScroll = !m_syncScrolling &&
         m_dock->nativeScrollRatioFor(renderEditor.data(),
                                      &preservedScrollRatio);
     QElapsedTimer elapsed;
     elapsed.start();
-    bool performedFullRender = false;
-    if (!activateNativePreview(forceHostUpdate, &performedFullRender)) {
+    HostAdapter::PreviewResult preview;
+    if (!activateNativePreview(request == RenderRequest::Manual, preview)) {
         synchronizeActiveEditor();
         if (m_editor != renderEditor || m_contentVersion != renderVersion) {
             // A new document/version is scheduled only after this call unwinds.
@@ -649,8 +618,7 @@ bool PreviewController::renderCurrentDocument(bool allowHiddenDock,
         Diagnostics::write(this, QStringLiteral("renderNow discarded: editor state changed"));
         if (PreviewCacheEntry *entry = previewCacheEntry(renderEditor.data())) {
             // The native QTextDocument was mutated but has no accepted version.
-            entry->renderedVersion = 0;
-            entry->codeBlocks.clear();
+            entry->discardSnapshot();
             m_hostAdapter->setPreviewCurrent(renderEditor.data(), false);
         }
         showCachedPreviewOrMessage();
@@ -659,63 +627,50 @@ bool PreviewController::renderCurrentDocument(bool allowHiddenDock,
         return false;
     }
 
-    PreviewCacheEntry *indexed = previewCacheEntry(renderEditor.data());
-    if (indexed && (performedFullRender || indexed->headingVersion != renderVersion)) {
+    const PreviewCacheEntry *indexed = previewCacheEntry(renderEditor.data());
+    if (indexed && (preview.rendered || indexed->renderedVersion != renderVersion)) {
         const QPointer<QTextEdit> textEdit = indexed->previewTextEdit;
-        QVector<HeadingRecord> headings = renderedHeadings(
-            textEdit ? textEdit->document() : nullptr, renderEditor, renderVersion);
-        QString mappingError;
-        QVector<CodeBlockRecord> codeBlocks;
-        qint64 readChars = -1;
-        {
-            const SourceReadResult source = m_hostAdapter->readSource(renderEditor);
+        // The Qt renderer and indexes share one source read for this version.
+        SourceReadResult &source = preview.source;
+        if (!source.available && source.error.isEmpty()) {
+            source = m_hostAdapter->readSource(renderEditor);
             synchronizeActiveEditor();
-            if (!renderEditor || renderEditor != m_editor || renderVersion != m_contentVersion || !textEdit) {
-                if (performedFullRender) {
-                    if (PreviewCacheEntry *entry = previewCacheEntry(renderEditor)) {
-                        entry->renderedVersion = 0;
-                        entry->codeBlocks.clear();
-                        entry->headingVersion = 0;
-                        entry->headings.clear();
-                    }
-                }
-                showCachedPreviewOrMessage();
-                publishStatus();
-                QTimer::singleShot(0, this, &PreviewController::scheduleAutomaticRender);
-                return false;
-            }
-            if (!source.available) {
-                mappingError = source.error;
-            } else {
-                readChars = source.text.size();
-                if (!mapHeadingSource(&headings, source.text)) {
-                    mappingError = tr("标题与源码的对应关系尚不能可靠确认。仅定位预览。");
-                }
-            }
-            codeBlocks = indexCodeBlocks(textEdit->document(), renderEditor, renderVersion,
-                                         source.available ? &source.text : nullptr);
         }
-        // Never hold a cache-entry pointer across a host callback.
-        if (PreviewCacheEntry *entry = previewCacheEntry(renderEditor)) {
-            entry->headings = headings;
-            entry->codeBlocks = codeBlocks;
-            entry->mappingError = mappingError;
-            entry->headingVersion = renderVersion;
-            if (readChars >= 0) {
-                entry->sourceExceedsLimit = readChars >= kLargeDocumentThresholdChars;
+        // Fetch the entry again after any host callback.
+        PreviewCacheEntry *entry = previewCacheEntry(renderEditor);
+        if (!entry || !textEdit || renderEditor != m_editor || renderVersion != m_contentVersion) {
+            if (entry && preview.rendered) {
+                entry->discardSnapshot();
+                m_hostAdapter->setPreviewCurrent(renderEditor, false);
             }
+            showCachedPreviewOrMessage();
+            publishStatus();
+            QTimer::singleShot(0, this, &PreviewController::scheduleAutomaticRender);
+            return false;
+        }
+        entry->headings = renderedHeadings(textEdit->document(), renderEditor, renderVersion);
+        entry->mappingError = source.error;
+        if (source.available && !mapHeadingSource(&entry->headings, source.text)) {
+            entry->mappingError = tr("标题与源码的对应关系尚不能可靠确认。仅定位预览。");
+        }
+        entry->codeBlocks = indexCodeBlocks(textEdit->document(), renderEditor, renderVersion,
+                                            source.available ? &source.text : nullptr);
+        if (source.available && !measuredSource) {
+            // A source-only adapter may not implement sourceCharacterCount().
+            entry->sourceExceedsLimit = source.text.size() >= kLargeDocumentThresholdChars &&
+                unicodeScalarCount(source.text) >= kLargeDocumentThresholdChars;
         }
     }
     const qint64 operationDurationMs = elapsed.elapsed();
     Diagnostics::write(this, QStringLiteral("renderNow completed in %1 ms")
                            .arg(operationDurationMs));
-    if (performedFullRender) {
+    if (preview.rendered) {
         m_lastRenderDurationMs = operationDurationMs;
         if (PreviewCacheEntry *entry = previewCacheEntry(renderEditor.data())) {
             entry->lastFullRenderDurationMs = m_lastRenderDurationMs;
         }
     }
-    updateLargeDocumentPolicy(m_lastRenderDurationMs);
+    updateLargeDocumentPolicy();
 
     m_previewEditor = renderEditor;
     m_renderedVersion = renderVersion;
@@ -803,7 +758,7 @@ void PreviewController::setSyncScrolling(bool enabled)
 {
     if (m_syncScrolling != enabled) {
         m_syncScrolling = enabled;
-        ReadingSettings::setSyncScrolling(enabled);
+        ReadingSettings::syncScrolling.save(enabled);
     }
     if (m_syncAction && m_syncAction->isChecked() != enabled) {
         m_syncAction->setChecked(enabled);
@@ -819,15 +774,20 @@ void PreviewController::setSyncScrolling(bool enabled)
 
 void PreviewController::scrollEditorToRatio(double ratio)
 {
+    // The host can switch tabs before its queued currentChanged is handled.
+    // Synchronization may immediately adopt a *different* up-to-date preview.
+    const QPointer<QWidget> origin = m_previewEditor;
+    const quint64 version = m_renderedVersion;
     synchronizeActiveEditor();
-    if (!isPreviewCurrent() || !m_dock->isVisible() || !m_syncScrolling ||
+    if (!origin || origin != m_previewEditor || version != m_renderedVersion ||
+        !isPreviewCurrent() || !m_dock->isVisible() || !m_syncScrolling ||
         m_dock->hasNavigationTarget()) {
         return;
     }
 
     QAbstractScrollArea *editorArea =
         qobject_cast<QAbstractScrollArea *>(m_editor.data());
-    QScrollBar *editorBar = editorArea ? editorArea->verticalScrollBar() : nullptr;
+    const QPointer<QScrollBar> editorBar = editorArea ? editorArea->verticalScrollBar() : nullptr;
     if (!editorBar || editorBar->maximum() <= editorBar->minimum()) {
         return;
     }
@@ -836,11 +796,20 @@ void PreviewController::scrollEditorToRatio(double ratio)
     const int value = editorBar->minimum() +
         qRound(ratio * static_cast<double>(
             editorBar->maximum() - editorBar->minimum()));
-    m_syncingEditorScroll = true;
     // QScintilla consumes valueChanged to scroll its document. Only suppress
     // our own feedback callback, never the host's scrollbar signal receivers.
+    const QPointer<PreviewController> self(this);
+    const bool wasSyncing = m_syncingEditorScroll;
+    m_syncingEditorScroll = true;
     editorBar->setValue(value);
-    m_syncingEditorScroll = false;
+    if (!self) {
+        return;
+    }
+    m_syncingEditorScroll = wasSyncing;
+    // A synchronous valueChanged handler may have closed or switched tabs.
+    if (!editorBar || origin != m_editor || version != m_contentVersion) {
+        return;
+    }
 
     // Remember the complete programmatic state so the event callback and the
     // fallback poll cannot echo this write back to the preview.
@@ -857,52 +826,44 @@ bool PreviewController::currentHtmlSnapshot(QByteArray *html,
         return false;
     }
 
-    html->clear();
-    sourceFilePath->clear();
+    const HtmlSnapshot snapshot = captureCurrentHtml();
+    *html = snapshot.encode(this).html;
+    *sourceFilePath = snapshot.sourceFilePath;
+    return !html->isEmpty();
+}
+
+HtmlSnapshot PreviewController::captureCurrentHtml()
+{
     synchronizeActiveEditor();
     updateExportActionState();
-    if (!m_editor || !isMarkdownDocument(m_hostAdapter->filePath(m_editor.data()))) {
-        return false;
+    if (!m_editor || !isMarkdownDocument(m_editorFilePath)) {
+        return {};
     }
 
-    if (!isPreviewCurrent() && !renderCurrentDocument(true)) {
-        return false;
+    if (!isPreviewCurrent() && !renderCurrentDocument(RenderRequest::Export)) {
+        return {};
     }
 
     synchronizeActiveEditor();
     if (!isPreviewCurrent()) {
         Diagnostics::write(this,
             QStringLiteral("export snapshot discarded: editor state changed"));
-        return false;
+        return {};
     }
 
-    const QPointer<QWidget> snapshotEditor = m_editor;
-    const quint64 snapshotVersion = m_contentVersion;
-    const QString snapshotPath = m_hostAdapter->filePath(m_editor.data());
-    const QByteArray snapshot = m_dock->htmlSnapshotFor(
-        snapshotEditor.data(), snapshotVersion);
-    if (snapshot.isEmpty()) {
-        Diagnostics::write(this, QStringLiteral("export snapshot unavailable"));
-        return false;
-    }
-
-    *html = snapshot;
-    *sourceFilePath = snapshotPath;
-    return true;
+    return m_dock->captureHtml(m_editor, m_contentVersion);
 }
 
 void PreviewController::exportCurrentHtml()
 {
-    QByteArray html;
-    QString sourceFilePath;
-    if (!currentHtmlSnapshot(&html, &sourceFilePath)) {
+    const HtmlSnapshot snapshot = captureCurrentHtml();
+    if (snapshot.html.isEmpty()) {
         QMessageBox::warning(
             m_notepad, tr("无法导出 HTML"),
             tr("当前活动 Markdown 文档没有可导出的最新有效预览。请确认文档类型后重试。"));
         return;
     }
-
-    m_dock->saveHtmlSnapshot(m_notepad, html, sourceFilePath);
+    m_dock->saveHtmlSnapshot(m_notepad, snapshot);
 }
 
 void PreviewController::showAbout()
@@ -929,9 +890,11 @@ void PreviewController::attachEditor(QWidget *editor)
     ++m_navigationGeneration;
     m_editor = editor;
     observeEditor(editor);
-    m_editorFilePath = m_editor ? m_hostAdapter->filePath(m_editor.data()) : QString();
     const PreviewCacheEntry *entry = previewCacheEntry(editor);
+    m_editorFilePath = entry ? entry->filePath : QString();
     m_contentVersion = entry ? entry->contentVersion : 0;
+    m_lastRenderDurationMs = entry ? entry->lastFullRenderDurationMs : 0;
+    m_lastHostError = entry ? entry->error : QString();
     m_previewEditor = nullptr;
     m_renderedVersion = 0;
     m_previewState = m_editor ? PreviewState::Pending : PreviewState::NoDocument;
@@ -939,10 +902,6 @@ void PreviewController::attachEditor(QWidget *editor)
         m_dock->invalidatePreview();
     }
     m_lastScrollEditor = nullptr;
-    m_lastRenderDurationMs = entry ? entry->lastFullRenderDurationMs : 0;
-    m_lastHostError = entry ? entry->error : QString();
-    refreshSourceSizePolicy(previewCacheEntry(editor));
-    updateLargeDocumentPolicy(m_lastRenderDurationMs);
 
     if (m_editor) {
         Diagnostics::write(this, QStringLiteral("attaching editor class=%1")
@@ -966,11 +925,8 @@ void PreviewController::attachEditor(QWidget *editor)
             m_editorScrollRangeConnection = connect(
                 bar, &QScrollBar::rangeChanged, this, onScrollChanged);
         }
-        if (m_hostAdapter->disconnectImmediateRefresh(m_editor.data())) {
-            Diagnostics::write(this,
-                QStringLiteral("existing host immediate refresh disconnected on attach"));
-        }
     }
+    measureDocumentSize();
     showCachedPreviewOrMessage();
     publishStatus();
 }
@@ -980,8 +936,8 @@ void PreviewController::observeEditor(QWidget *editor)
     if (!editor) {
         return;
     }
+    const QString filePath = m_hostAdapter->filePath(editor);
     if (PreviewCacheEntry *entry = previewCacheEntry(editor)) {
-        const QString filePath = m_hostAdapter->filePath(editor);
         if (entry->filePath != filePath) {
             entry->filePath = filePath;
             entry->contentVersion = ++m_nextContentVersion;
@@ -993,7 +949,7 @@ void PreviewController::observeEditor(QWidget *editor)
 
     PreviewCacheEntry entry;
     entry.editor = editor;
-    entry.filePath = m_hostAdapter->filePath(editor);
+    entry.filePath = filePath;
     entry.contentVersion = ++m_nextContentVersion;
     entry.textConnection = connect(editor, SIGNAL(textChanged()),
                                    this, SLOT(onEditorTextChanged()),
@@ -1041,52 +997,50 @@ void PreviewController::handleFilePathChanged()
         entry->filePath = filePath;
     }
     markPreviewPending();
+    measureDocumentSize();
     showCachedPreviewOrMessage();
     scheduleAutomaticRender();
 }
 
-void PreviewController::refreshSourceSizePolicy(PreviewCacheEntry *entry)
+bool PreviewController::measureDocumentSize()
 {
-    if (!entry || !entry->editor) {
-        return;
+    const QFileInfo file(m_editorFilePath);
+    m_fileBytes = !m_editorFilePath.isEmpty() && file.isFile() ? file.size() : 0;
+    const QPointer<QWidget> editor = m_editor;
+    const quint64 version = m_contentVersion;
+    const qint64 count = editor && isMarkdownDocument(m_editorFilePath)
+        ? m_hostAdapter->sourceCharacterCount(editor) : -1;
+    // Querying accessibility can re-enter Qt and mutate the editor cache.
+    if (count >= 0 && editor && editor == m_editor && version == m_contentVersion) {
+        if (PreviewCacheEntry *entry = previewCacheEntry(editor)) {
+            entry->sourceExceedsLimit = count >= kLargeDocumentThresholdChars;
+        }
     }
-    const qint64 count = m_hostAdapter->sourceCharacterCount(entry->editor.data());
-    if (count >= 0) {
-        entry->sourceExceedsLimit = count >= kLargeDocumentThresholdChars;
-    }
+    updateLargeDocumentPolicy();
+    return count >= 0;
 }
 
-void PreviewController::updateLargeDocumentPolicy(qint64 renderDurationMs)
+void PreviewController::updateLargeDocumentPolicy()
 {
-    const bool fileIsLarge = fileExceedsAutomaticRefreshLimit();
     const PreviewCacheEntry *entry = previewCacheEntry(m_editor.data());
     const bool bufferIsLarge = entry && entry->sourceExceedsLimit;
-    const bool renderWasSlow = renderDurationMs >= kSlowRenderThresholdMs;
-    const bool wasProtected = m_performanceProtected;
-    m_performanceProtected = fileIsLarge || bufferIsLarge || renderWasSlow;
-    if (m_performanceProtected && !wasProtected) {
-        const qint64 fileBytes = m_editor
-            ? QFileInfo(m_hostAdapter->filePath(m_editor.data())).size() : 0;
+    const bool wasProtected = !m_protectionReason.isEmpty();
+    if (m_lastRenderDurationMs >= kSlowRenderThresholdMs) {
+        m_protectionReason = tr("最近完整渲染耗时达到 750 ms，后续自动刷新受性能保护限制。");
+    } else if (m_fileBytes >= kLargeDocumentThresholdBytes) {
+        m_protectionReason = tr("文件大小达到 1 MiB，后续自动刷新受性能保护限制。");
+    } else if (bufferIsLarge) {
+        m_protectionReason = tr("文档内容达到 100 万字符，后续自动刷新受性能保护限制。");
+    } else {
+        m_protectionReason.clear();
+    }
+    if (!m_protectionReason.isEmpty() && !wasProtected) {
         Diagnostics::write(this,
             QStringLiteral("performance protection enabled: fileBytes=%1, bufferLarge=%2, renderMs=%3")
-                .arg(fileBytes)
+                .arg(m_fileBytes)
                 .arg(bufferIsLarge)
-                .arg(renderDurationMs));
+                .arg(m_lastRenderDurationMs));
     }
-}
-
-bool PreviewController::fileExceedsAutomaticRefreshLimit() const
-{
-    if (!m_editor) {
-        return false;
-    }
-    const QString filePath = m_hostAdapter->filePath(m_editor.data());
-    if (filePath.isEmpty()) {
-        return false;
-    }
-    const QFileInfo info(filePath);
-    return info.exists() && info.isFile() &&
-        info.size() >= kLargeDocumentThresholdBytes;
 }
 
 void PreviewController::synchronizeActiveEditor()
@@ -1117,8 +1071,9 @@ void PreviewController::markPreviewPending()
         entry->error.clear();
     }
     m_lastHostError.clear();
-    m_previewState = isMarkdownDocument(m_editorFilePath)
-        ? PreviewState::Pending : PreviewState::Unsupported;
+    if (m_previewState != PreviewState::Unsupported) {
+        m_previewState = PreviewState::Pending;
+    }
     m_hostAdapter->setPreviewCurrent(m_editor.data(), false);
     if (m_dock) {
         m_dock->markPreviewStale();
@@ -1179,8 +1134,7 @@ bool PreviewController::isPreviewCurrent() const
 
 void PreviewController::updateExportActionState()
 {
-    const bool enabled = m_editor &&
-        isMarkdownDocument(m_hostAdapter->filePath(m_editor.data()));
+    const bool enabled = m_editor && m_previewState != PreviewState::Unsupported;
     if (m_refreshAction) {
         m_refreshAction->setEnabled(enabled);
     }
@@ -1193,19 +1147,18 @@ void PreviewController::updateExportActionState()
 }
 
 bool PreviewController::activateNativePreview(bool forceHostUpdate,
-                                               bool *performedFullRender)
+                                               HostAdapter::PreviewResult &preview)
 {
-    *performedFullRender = false;
     const QPointer<QWidget> editor = m_editor;
     const quint64 version = m_contentVersion;
     if (!editor || !m_dock) {
         return false;
     }
     m_lastHostError.clear();
-    const HostAdapter::PreviewResult preview = m_hostAdapter->ensurePreview(editor.data());
+    preview = m_hostAdapter->ensurePreview(editor.data());
     Diagnostics::write(this,
         QStringLiteral("host preview ensure created=%1, duration=%2 ms, error=%3")
-            .arg(preview.created).arg(preview.durationMs).arg(preview.error));
+            .arg(preview.rendered).arg(preview.durationMs).arg(preview.error));
     synchronizeActiveEditor();
     if (!preview.isValid() || !editor || editor != m_editor || version != m_contentVersion) {
         m_lastHostError = preview.error;
@@ -1227,9 +1180,8 @@ bool PreviewController::activateNativePreview(bool forceHostUpdate,
         entry->previewTextEdit = textEdit;
     }
     touchPreviewCache(editor.data());
-    if (preview.created || (reusablePreview && !forceHostUpdate)) {
-        *performedFullRender = preview.created;
-        if (preview.created && !m_syncScrolling) {
+    if (preview.rendered || (reusablePreview && !forceHostUpdate)) {
+        if (preview.rendered && !m_syncScrolling) {
             const PreviewCacheEntry *entry = previewCacheEntry(editor.data());
             if (entry && entry->hasScrollRatio) {
                 m_dock->preserveNativeScrollRatio(editor.data(), version, entry->scrollRatio);
@@ -1246,24 +1198,19 @@ bool PreviewController::activateNativePreview(bool forceHostUpdate,
     const QMetaObject::Connection contentConnection = connect(
         previousDocument, &QTextDocument::contentsChanged, this,
         [&documentChanged]() { documentChanged = true; }, Qt::DirectConnection);
-    qint64 hostRenderDuration = 0;
-    QString hostError;
-    const bool updated = m_hostAdapter->refreshPreview(
-        editor.data(), &hostRenderDuration, &hostError);
+    preview.rendered = m_hostAdapter->refreshPreview(editor.data(), preview);
     disconnect(contentConnection);
     Diagnostics::write(this,
         QStringLiteral("host preview refresh returned: %1, duration=%2 ms, error=%3")
-            .arg(updated).arg(hostRenderDuration).arg(hostError));
-    *performedFullRender = updated;
-    if (!updated) {
+            .arg(preview.rendered).arg(preview.durationMs).arg(preview.error));
+    if (!preview.rendered) {
         if (!textEdit || !previousDocument || textEdit->document() != previousDocument ||
             documentChanged) {
             if (PreviewCacheEntry *entry = previewCacheEntry(editor.data())) {
-                entry->renderedVersion = 0;
-                entry->codeBlocks.clear();
+                entry->discardSnapshot();
             }
         }
-        m_lastHostError = hostError;
+        m_lastHostError = preview.error;
         m_hostAdapter->setPreviewCurrent(editor.data(), false);
     } else if (editor && editor == m_editor && version == m_contentVersion &&
                previewWindow && textEdit) {
@@ -1274,7 +1221,7 @@ bool PreviewController::activateNativePreview(bool forceHostUpdate,
                                .arg(styleElapsed.elapsed()));
     }
     enforcePreviewCacheLimit();
-    return updated && previewWindow && textEdit;
+    return preview.rendered && previewWindow && textEdit;
 }
 
 void PreviewController::rememberCurrentPreviewScroll()
@@ -1300,8 +1247,7 @@ void PreviewController::touchPreviewCache(QWidget *editor)
     prunePreviewCache();
     for (int i = 0; i < m_previewCache.size(); ++i) {
         if (m_previewCache.at(i).editor == editor) {
-            PreviewCacheEntry entry = m_previewCache.takeAt(i);
-            m_previewCache.append(entry);
+            m_previewCache.move(i, m_previewCache.size() - 1);
             return;
         }
     }
@@ -1310,33 +1256,30 @@ void PreviewController::touchPreviewCache(QWidget *editor)
 void PreviewController::enforcePreviewCacheLimit()
 {
     prunePreviewCache();
-    int cachedPreviewCount = 0;
-    for (const PreviewCacheEntry &entry : m_previewCache) {
-        if (entry.previewWindow) {
+    for (;;) {
+        int cachedPreviewCount = 0;
+        QPointer<QWidget> oldest;
+        for (const PreviewCacheEntry &entry : m_previewCache) {
+            if (!entry.previewWindow) {
+                continue;
+            }
             ++cachedPreviewCount;
-        }
-    }
-    while (cachedPreviewCount > kNativePreviewCacheCapacity) {
-        int evictionIndex = -1;
-        for (int i = 0; i < m_previewCache.size(); ++i) {
-            if (m_previewCache.at(i).previewWindow &&
-                m_previewCache.at(i).editor != m_editor) {
-                evictionIndex = i;
-                break;
+            if (!oldest && entry.editor != m_editor) {
+                oldest = entry.editor;
             }
         }
-        if (evictionIndex < 0) {
+        if (cachedPreviewCount <= kNativePreviewCacheCapacity || !oldest) {
             return;
         }
 
-        PreviewCacheEntry &entry = m_previewCache[evictionIndex];
         QString error;
-        const bool released = m_hostAdapter->releasePreview(entry.editor.data(), &error);
+        const bool released = m_hostAdapter->releasePreview(oldest, &error);
         if (released) {
-            entry.previewWindow = nullptr;
-            entry.previewTextEdit = nullptr;
-            entry.renderedVersion = 0;
-            entry.codeBlocks.clear();
+            if (PreviewCacheEntry *entry = previewCacheEntry(oldest)) {
+                entry->previewWindow = nullptr;
+                entry->previewTextEdit = nullptr;
+                entry->discardSnapshot();
+            }
             --cachedPreviewCount;
         }
         Diagnostics::write(this,

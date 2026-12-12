@@ -52,6 +52,10 @@ notepad-- v3.8.3 会为每个 `CCNotePad` 窗口分别加载插件菜单并调�
 发布 DLL 还必须匹配宿主的 CPU 架构、MSVC 工具链和运行库、Qt 主次版本，以及插件
 依赖的窗口对象名和元对象槽。当前目标为 x64、Qt 5.15.2 和 MSVC v142。
 
+默认预览通过 Qt 无障碍文本接口读取源码，使用只读 `QTextEdit::setMarkdown()` 渲染，保留编辑器自身的 `textChanged()` 连接。首次无法读取源码时才使用宿主预览槽。在这种回退环境中，宿主可能会自行逐键刷新。升级时应分别验证两条路径。
+
+Windows 便携版 3.8.3 和 3.9.0 的字体主题编号以 [发布包样本](../tests/fixtures/host-theme-maps/) 为准。两份样本均覆盖 0～12，编号 8 对应 Monokai。3.9.0 的样本只用于主题映射测试，完整宿主的兼容性基线仍为 3.8.3。
+
 这些宿主专用约定集中在 `src/host_adapter.cpp`：`editTabWidget`、`filePath`、
 `MarkdownViewClass`、`textEdit`、`on_viewMarkdown`、`on_updataMarkdown`，以及宿主原生
 预览的连接和所有权协作。适配器还负责把 `editTabWidget::currentChanged` 和当前编辑器

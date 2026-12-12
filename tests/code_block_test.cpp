@@ -63,13 +63,12 @@ public:
         }
         return {item.window, item.preview, QString(), 0, created};
     }
-    bool refreshPreview(QWidget *editor, qint64 *, QString *) override
+    bool refreshPreview(QWidget *editor, PreviewResult &) override
     {
         cache[editor].preview->setMarkdown(qobject_cast<QTextEdit *>(editor)->toPlainText());
         ++renders;
         return !failRefresh;
     }
-    bool disconnectImmediateRefresh(QWidget *, bool) override { return true; }
     bool previewIsCurrent(QWidget *editor) const override { return cache.value(editor).current; }
     void setPreviewCurrent(QWidget *editor, bool current) override { cache[editor].current = current; }
     bool releasePreview(QWidget *editor, QString *) override
@@ -148,6 +147,7 @@ private slots:
     void extraction_data();
     void extraction();
     void uncertainMapping();
+    void independentMapping();
     void clipboardAndKeyboard();
     void manualAndCacheIdentity();
     void sourceReadReentry();
@@ -203,14 +203,55 @@ void CodeBlockTest::extraction_data()
         << QStringList{QStringLiteral("a\n  \nb\n")} << QStringList{QString()};
     QTest::newRow("tab-indent") << QStringLiteral("\ta\tb\n\t  c\n")
         << QStringList{QStringLiteral("a\tb\n  c\n")} << QStringList{QString()};
+    QTest::newRow("consecutive-tab-indent") << QStringLiteral("\t\tcode\n\t\tmore\n")
+        << QStringList{QStringLiteral("\tcode\n\tmore\n")} << QStringList{QString()};
+    QTest::newRow("mixed-space-tab-indent") << QStringLiteral(" \t\tcode\n   \t\tmore\n")
+        << QStringList{QStringLiteral("\tcode\n\tmore\n")} << QStringList{QString()};
+    QTest::newRow("consecutive-tab-blank-indent") << QStringLiteral("\t\tcode\n\t\t\n\t\tmore\n")
+        << QStringList{QStringLiteral("\tcode\n\t\n\tmore\n")} << QStringList{QString()};
     QTest::newRow("quote") << QStringLiteral("> ```js\n>   a\n> \tb\n> ```\n")
         << QStringList{QStringLiteral("  a\n\tb\n")} << QStringList{QStringLiteral("js")};
+    QTest::newRow("quote-tab-indent") << QStringLiteral(">\t\tcode\n>\t\t\tmore\n")
+        << QStringList{QStringLiteral("  code\n  \tmore\n")} << QStringList{QString()};
+    QTest::newRow("quote-tab-fenced-content") << QStringLiteral("> ```cpp\n>\t\tcode\n> ```\n")
+        << QStringList{QStringLiteral("  \tcode\n")} << QStringList{QStringLiteral("cpp")};
+    QTest::newRow("quote-tab-opening-fence") << QStringLiteral(">\t```cpp\n>  code\n>\t```\n")
+        << QStringList{QStringLiteral(" code\n")} << QStringList{QStringLiteral("cpp")};
+    QTest::newRow("quote-tab-fence-and-content") << QStringLiteral(">\t```cpp\n>\t\tcode\n>\t```\n")
+        << QStringList{QStringLiteral("  \tcode\n")} << QStringList{QStringLiteral("cpp")};
+    QTest::newRow("quote-tab-padding-preserves-code-spaces") << QStringLiteral(">\t```cpp\n>\t  \tcode\n>\t```\n")
+        << QStringList{QStringLiteral("    \tcode\n")} << QStringList{QStringLiteral("cpp")};
+    QTest::newRow("quote-list-tab-fenced-content") << QStringLiteral("> - ```cpp\n> \t\tcode\n>   ```\n")
+        << QStringList{QStringLiteral("\tcode\n")} << QStringList{QStringLiteral("cpp")};
     QTest::newRow("nested-quote") << QStringLiteral("> > ```\n> > > literal\n> > ```\n")
         << QStringList{QStringLiteral("> literal\n")} << QStringList{QString()};
     QTest::newRow("list") << QStringLiteral("- ```cpp\n  a\n  ```\n\nend")
         << QStringList{QStringLiteral("a\n")} << QStringList{QStringLiteral("cpp")};
+    QTest::newRow("list-tab-fenced-content") << QStringLiteral("- ```cpp\n\t\tcode\n  ```\n")
+        << QStringList{QStringLiteral("  \tcode\n")} << QStringList{QStringLiteral("cpp")};
+    QTest::newRow("indented-list-tab-fenced-content") << QStringLiteral("  - ```cpp\n\t\tcode\n    ```\n")
+        << QStringList{QStringLiteral("\tcode\n")} << QStringList{QStringLiteral("cpp")};
+    QTest::newRow("tab-block-preserves-other-block-copy") << QStringLiteral("```cpp\nnormal\n```\n\n\t\tcode\n")
+        << QStringList{QStringLiteral("normal\n"), QStringLiteral("\tcode\n")}
+        << QStringList{QStringLiteral("cpp"), QString()};
     QTest::newRow("list-indented") << QStringLiteral("- item\n\n      a\n      b\n")
         << QStringList{QStringLiteral("a\nb\n")} << QStringList{QString()};
+    QTest::newRow("list-leading-indented") << QStringLiteral("-     # A\n")
+        << QStringList{QStringLiteral("# A\n")} << QStringList{QString()};
+    QTest::newRow("nested-list-fence") << QStringLiteral("- - ```cpp\n    \tx\n    ```\n")
+        << QStringList{QStringLiteral("\tx\n")} << QStringList{QStringLiteral("cpp")};
+    QTest::newRow("nested-list-after-html-lookalike") << QStringLiteral(
+        "<div>\n```cpp\n    x\n```\n</div>\n\n- - ```cpp\n    \tx\n    ```\n")
+        << QStringList{QStringLiteral("\tx\n")} << QStringList{QStringLiteral("cpp")};
+    QTest::newRow("nested-list-in-quote") << QStringLiteral("> - 1. ```cpp\n>      \tx\n>      ```\n")
+        << QStringList{QStringLiteral("\tx\n")} << QStringList{QStringLiteral("cpp")};
+    QTest::newRow("indented-after-heading-and-rule") << QStringLiteral(
+        "# title\n    code\n\n---\n    other\n\nTitle\n===\n    third\n")
+        << QStringList{QStringLiteral("code\n"), QStringLiteral("other\n"), QStringLiteral("third\n")}
+        << QStringList{QString(), QString(), QString()};
+    QTest::newRow("raw-html-fake-fences") << QStringLiteral(
+        "<pre>\n\n```cpp\n    x\n```\n</pre>\n\n<hr />\n```\n```\n\n```cpp\n\tx\n```\n")
+        << QStringList{QStringLiteral("\tx\n")} << QStringList{QStringLiteral("cpp")};
     QTest::newRow("quote-implicit-end") << QStringLiteral("> ```\n> a\n\n```\nb\n```\n")
         << QStringList{QStringLiteral("a\n"), QStringLiteral("b\n")} << QStringList{QString(), QString()};
     QTest::newRow("crlf") << QStringLiteral("```\r\n  a\r\n\r\nb\r\n```\r\n")
@@ -252,6 +293,35 @@ void CodeBlockTest::uncertainMapping()
     records = indexCodeBlocks(&doc, &editor, 1, nullptr);
     QVERIFY(!records.first().reliable);
     QVERIFY(records.first().error.contains(QStringLiteral("源码")));
+}
+
+void CodeBlockTest::independentMapping()
+{
+    QWidget editor;
+    QTextDocument doc;
+    const QString source = QStringLiteral("```cpp\n\tfirst\n```\n\nbody\n\n```\nold\n```\n");
+    doc.setMarkdown(QString(source).replace(QStringLiteral("old"), QStringLiteral("changed\nline")));
+    auto records = indexCodeBlocks(&doc, &editor, 1, &source);
+    QCOMPARE(records.size(), 2);
+    QVERIFY(records.first().reliable);
+    QCOMPARE(records.first().text, QStringLiteral("\tfirst\n"));
+    QVERIFY(!records.last().reliable);
+    QVERIFY(records.last().text.isEmpty());
+    QVERIFY(!records.last().error.isEmpty());
+
+    // A lone rendered run cannot distinguish these two source spellings.
+    const QString ambiguous = source + QStringLiteral("\n```cpp\n    first\n```\n");
+    records = indexCodeBlocks(&doc, &editor, 1, &ambiguous);
+    QCOMPARE(records.size(), 2);
+    QVERIFY(!records.first().reliable);
+    QVERIFY(records.first().text.isEmpty());
+
+    // The same sequence of Qt paragraphs may also represent two adjacent blocks.
+    doc.setMarkdown(QStringLiteral("```\nfirst\n```\n```\nsecond\n```\n"));
+    const QString joined = QStringLiteral("```\nfirst\n\nsecond\n```\n\n```\nextra\n```\n");
+    records = indexCodeBlocks(&doc, &editor, 1, &joined);
+    QCOMPARE(records.size(), 1);
+    QVERIFY(!records.first().reliable);
 }
 
 void CodeBlockTest::clipboardAndKeyboard()
@@ -585,6 +655,12 @@ void CodeBlockTest::codeBlockMarginsAndSafeHtmlTolerance()
     QVERIFY(b4.blockFormat().hasProperty(CodeBlockTools::TerminalPaddingProperty));
     QCOMPARE(b4.blockFormat().bottomMargin(), 6.0);
     QCOMPARE(b4.charFormat().fontPointSize(), 4.0);
+    auto *wrap = f.dock->findChild<QAction *>(QStringLiteral("NddMarkdownCodeWrap"));
+    wrap->toggle();
+    QCOMPARE(b4.charFormat().fontPointSize(), 4.0);
+    f.dock->setReadingFont(QFont(QStringLiteral("Arial"), 12), 1.5);
+    QCOMPARE(b4.charFormat().fontPointSize(), 4.0);
+    QCOMPARE(b3.charFormat().fontPointSize(), 18.0);
 
     const QString exported = CodeBlockTools::htmlForExport(doc);
     QVERIFY(!exported.contains(QStringLiteral("font-size:4pt")));

@@ -1,5 +1,6 @@
 #include "markdown_preview_dock.h"
 #include "heading_outline.h"
+#include "diagnostics.h"
 #include "preview_search.h"
 #include "preview_ui.h"
 #include <QMainWindow>
@@ -64,6 +65,9 @@ private slots:
     void nativePreviewRejectsUnsupportedSchemes();
     void nativePreviewSelectionDoesNotOpenLink();
     void htmlSnapshotEmbedsLocalImagesWithoutChangingPreview();
+    void htmlSnapshotLimitsAndReusesImages();
+    void htmlSnapshotHonorsImageScopeAndCapturedDocument();
+    void diagnosticsExcludeLinkAndImageDetails();
     void htmlSnapshotPreservesImageFileNames_data();
     void htmlSnapshotPreservesImageFileNames();
     void htmlSnapshotEscapesMissingImageComments_data();
@@ -72,6 +76,8 @@ private slots:
     void documentStyleRefreshesForThemeWithoutChangingPosition();
     void userScrollCancelsOldReadingPosition();
     void oversizedLocalImageScalesToViewportAndExportsOriginal();
+    void scrollbarDoesNotToggleReadingLayout_data();
+    void scrollbarDoesNotToggleReadingLayout();
     void linkHoverShowsTargetAndUpdatesCursor();
     void zoomControlsAndKeyboardShortcuts();
     void readingPreferencesAndTypographyOptions();
@@ -499,6 +505,111 @@ void MarkdownPreviewDockLifecycleTest::htmlSnapshotEmbedsLocalImagesWithoutChang
     QVERIFY(exported.readAll().contains("data:image/png;base64,"));
 }
 
+void MarkdownPreviewDockLifecycleTest::htmlSnapshotLimitsAndReusesImages()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QImage image(2, 2, QImage::Format_ARGB32);
+    image.fill(Qt::green);
+    const QString path = directory.filePath(QStringLiteral("image.png"));
+    QVERIFY(image.save(path, "PNG"));
+    const qint64 bytes = QFileInfo(path).size();
+    const HtmlSnapshot snapshot{
+        QStringLiteral("<body><img src=\"image.png\"><img src=\"./image.png?x=1#part\">"
+                       "<img src=\"image.png\"></body>"),
+        QUrl::fromLocalFile(directory.path() + '/'), {}};
+
+    ImageExportOptions options;
+    options.maxImageBytes = bytes - 1;
+    const auto oversized = snapshot.encode(this, options);
+    QCOMPARE(oversized.filesRead, 0);
+    QCOMPARE(oversized.embedded, 0);
+    QVERIFY(oversized.html.contains("image.png?x=1#part"));
+
+    options.maxImageBytes = bytes;
+    options.maxTotalBytes = bytes * 2;
+    const auto limited = snapshot.encode(this, options);
+    QCOMPARE(limited.filesRead, 1);
+    QCOMPARE(limited.embedded, 2);
+    QCOMPARE(limited.html.count("data:image/png;base64,"), 2);
+    QCOMPARE(limited.skipped, 1);
+    QVERIFY(limited.html.contains("<img src=\"image.png\">"));
+    QVERIFY(limited.html.contains("local images not embedded: image.png"));
+    QVERIFY(limited.html.endsWith("</body>"));
+
+    QFile fake(directory.filePath(QStringLiteral("fake.png")));
+    QVERIFY(fake.open(QIODevice::WriteOnly));
+    fake.write("ordinary text");
+    fake.close();
+    const HtmlSnapshot invalid{QStringLiteral("<img src=\"fake.png\">"), snapshot.baseUrl, {}};
+    const auto nonImage = invalid.encode(this);
+    QCOMPARE(nonImage.embedded, 0);
+    QCOMPARE(nonImage.filesRead, 0);
+    QCOMPARE(nonImage.skipped, 1);
+}
+
+void MarkdownPreviewDockLifecycleTest::htmlSnapshotHonorsImageScopeAndCapturedDocument()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QDir root(directory.path());
+    QVERIFY(root.mkpath(QStringLiteral("docs/images")));
+    QImage image(3, 2, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    QVERIFY(image.save(root.filePath(QStringLiteral("outside.png"))));
+    QVERIFY(image.save(root.filePath(QStringLiteral("docs/images/inside.png"))));
+    QWidget editor;
+    MarkdownPreviewDock dock;
+    auto *window = createNativePreview();
+    auto *view = window->findChild<QTextEdit *>();
+    const QString path = root.filePath(QStringLiteral("docs/current.md"));
+    view->setHtml(QStringLiteral("<img src=\"images/inside.png\"><img src=\"../outside.png\">"
+                                 "<img src=\"https://example.org/pic.png\">"
+                                 "<img src=\"//example.org/network.png\">"));
+    QVERIFY(dock.adoptNativePreview(window, view, path, &editor, 1));
+    const HtmlSnapshot snapshot = dock.captureHtml(&editor, 1);
+    view->setPlainText(QStringLiteral("Different document"));
+    dock.invalidatePreview();
+    QCOMPARE(snapshot.sourceFilePath, path);
+    const auto local = snapshot.encode(this);
+    QCOMPARE(local.embedded, 1);
+    QCOMPARE(local.skipped, 1);
+    QVERIFY(local.html.contains("../outside.png"));
+    QVERIFY(!local.html.contains("Different document"));
+
+    const auto all = snapshot.encode(this, {ImageScope::AllLocal});
+    QCOMPARE(all.embedded, 2);
+    QCOMPARE(all.skipped, 0);
+    QVERIFY(all.html.contains("https://example.org/pic.png"));
+    QVERIFY(all.html.contains("//example.org/network.png"));
+    const auto references = snapshot.encode(this, {ImageScope::ReferencesOnly});
+    QCOMPARE(references.filesRead, 0);
+    QCOMPARE(references.html, snapshot.html.toUtf8());
+}
+
+void MarkdownPreviewDockLifecycleTest::diagnosticsExcludeLinkAndImageDetails()
+{
+    MarkdownPreviewDock dock;
+    dock.setUrlOpener([](const QUrl &) { return false; });
+    const QUrl url(QStringLiteral("https://private.example/secret-doc?private-query#private-fragment"));
+    QVERIFY(QMetaObject::invokeMethod(&dock, "openLink", Q_ARG(QUrl, url)));
+    auto *feedback = dock.findChild<QLabel *>(QStringLiteral("NddMarkdownLinkFeedback"));
+    QCOMPARE(feedback->toolTip(), url.toDisplayString());
+
+    const HtmlSnapshot snapshot{QStringLiteral("<img src=\"private-image.png\">"),
+                                QUrl::fromLocalFile(m_settingsDir->path() + '/'), {}};
+    QVERIFY(snapshot.encode(&dock).html.contains("private-image.png"));
+    QFile log(Diagnostics::logFilePath());
+    QVERIFY(log.open(QIODevice::ReadOnly));
+    const QByteArray content = log.readAll();
+    QVERIFY(content.contains("link open failed, scheme=https"));
+    QVERIFY(content.contains("skipped=1"));
+    for (const char *detail : {"private.example", "secret-doc", "private-query",
+                               "private-fragment", "private-image.png"}) {
+        QVERIFY(!content.contains(detail));
+    }
+}
+
 void MarkdownPreviewDockLifecycleTest::htmlSnapshotPreservesImageFileNames_data()
 {
     QTest::addColumn<QString>("fileName");
@@ -738,6 +849,52 @@ void MarkdownPreviewDockLifecycleTest::oversizedLocalImageScalesToViewportAndExp
     const QByteArray html = dock->htmlSnapshotFor(&editor, 1);
     QVERIFY(html.contains("data:image/png;base64,"));
     QVERIFY(!html.contains(QByteArray("width=\"") + QByteArray::number(qRound(fmt.width()))));
+}
+
+void MarkdownPreviewDockLifecycleTest::scrollbarDoesNotToggleReadingLayout_data()
+{
+    QTest::addColumn<bool>("image");
+    QTest::newRow("reading-width-threshold") << false;
+    QTest::newRow("fitted-image") << true;
+}
+
+void MarkdownPreviewDockLifecycleTest::scrollbarDoesNotToggleReadingLayout()
+{
+    QFETCH(bool, image);
+    MarkdownPreviewDock dock;
+    QWidget editor;
+    auto *preview = createNativePreview();
+    auto *view = preview->findChild<QTextEdit *>();
+    auto *doc = view->document();
+    // One pixel above the reading-width threshold crosses it with any
+    // non-overlay scrollbar. Exercise image fitting separately below it.
+    view->setFixedSize(image ? 540 : 861, 800);
+    if (image) {
+        view->setMarkdown(QStringLiteral("![image](qrc:/wide.png)"));
+        QImage wide(1200, 600, QImage::Format_RGB32);
+        wide.fill(Qt::blue);
+        doc->addResource(QTextDocument::ImageResource, QUrl(QStringLiteral("qrc:/wide.png")), wide);
+    } else {
+        view->setMarkdown(QStringLiteral("Paragraph\n\n").repeated(8));
+    }
+    QVERIFY(dock.adoptNativePreview(preview, view, QStringLiteral("layout.md"), &editor, 1));
+    dock.show();
+    QTRY_VERIFY(view->isVisible() && !view->verticalScrollBar()->isVisible());
+    dock.refreshDocumentStyle(&editor, 1);
+    auto layoutWidth = [doc, image]() {
+        return image ? doc->begin().begin().fragment().charFormat().toImageFormat().width()
+                     : doc->rootFrame()->frameFormat().leftMargin();
+    };
+    const qreal initial = layoutWidth();
+    QVERIFY(image ? (initial > 0 && initial < view->width()) : initial > 14.0);
+
+    // Force the two scrollbar states without relying on line breaking, font
+    // metrics or a particular scrollbar thickness to hit an unstable height.
+    view->setFixedHeight(80);
+    QTRY_VERIFY(view->verticalScrollBar()->isVisible());
+    dock.refreshDocumentStyle(&editor, 1);
+    QCOMPARE(layoutWidth(), initial);
+    QTRY_VERIFY(!view->horizontalScrollBar()->isVisible());
 }
 
 void MarkdownPreviewDockLifecycleTest::linkHoverShowsTargetAndUpdatesCursor()

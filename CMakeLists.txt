@@ -27,6 +27,9 @@ add_library(markdownview_objects OBJECT
     src/source_navigation.cpp
     src/code_block_index.cpp
     src/code_block_tools.cpp
+    src/markdown_blocks.h
+    src/html_export.cpp
+    src/html_export.h
     src/heading_index.cpp
     src/preview_search.cpp
     src/heading_outline.cpp
@@ -77,6 +80,8 @@ if(BUILD_TESTING)
             LABELS "behavior;${label}" TIMEOUT ${timeout})
     endfunction()
 
+    add_markdownview_test(markdownview_host_adapter_tests
+        tests/host_adapter_test.cpp host 60)
     add_markdownview_test(markdownview_lifecycle_tests
         tests/markdown_preview_dock_lifecycle_test.cpp lifecycle 60)
     add_markdownview_test(markdownview_document_identity_tests

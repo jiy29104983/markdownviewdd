@@ -157,6 +157,7 @@ private slots:
     void init();
     void initializesAndOperatesEachHostWindowIndependently();
     void repeatedInitializationIsIdempotent();
+    void hostPreviewFallbackPreservesEditorCallbacks();
     void closingOneWindowKeepsTheOtherControllerAlive();
     void contextMenuBridgeOnlyHandlesItsOwnWindow();
     void filePathChangeOnlyUpdatesOwningWindow();
@@ -220,6 +221,21 @@ void PluginMultiWindowTest::initializesAndOperatesEachHostWindowIndependently()
     QCOMPARE(secondPath, QStringLiteral("second.md"));
     QCOMPARE(first.editor->renderCount(), 1);
     QCOMPARE(second.editor->renderCount(), 1);
+}
+
+void PluginMultiWindowTest::hostPreviewFallbackPreservesEditorCallbacks()
+{
+    int changes = 0;
+    HostFixture host(QStringLiteral("Legacy"), QStringLiteral("legacy.md"),
+                     QStringLiteral("# Host preview"));
+    connect(host.editor, &QsciScintilla::textChanged, host.editor, [&]() { ++changes; });
+    QCOMPARE(host.initialize(), 0);
+    host.render();
+    QCOMPARE(host.editor->renderCount(), 1);
+    emit host.editor->textChanged();
+    host.dock()->hide();
+    emit host.editor->textChanged();
+    QCOMPARE(changes, 2);
 }
 
 void PluginMultiWindowTest::repeatedInitializationIsIdempotent()

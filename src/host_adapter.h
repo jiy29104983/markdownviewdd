@@ -24,7 +24,8 @@ public:
         QTextEdit *textEdit = nullptr;
         QString error;
         qint64 durationMs = 0;
-        bool created = false;
+        bool rendered = false;
+        SourceReadResult source = {};
 
         bool isValid() const
         {
@@ -58,10 +59,7 @@ public:
     virtual bool bridgeMarkdownContextAction(QAction *action,
                                              QWidget *editor) = 0;
     virtual PreviewResult ensurePreview(QWidget *editor) = 0;
-    virtual bool refreshPreview(QWidget *editor, qint64 *durationMs,
-                                QString *error) = 0;
-    virtual bool disconnectImmediateRefresh(QWidget *editor,
-                                            bool force = false) = 0;
+    virtual bool refreshPreview(QWidget *editor, PreviewResult &preview) = 0;
     virtual bool previewIsCurrent(QWidget *editor) const = 0;
     virtual void setPreviewCurrent(QWidget *editor, bool current) = 0;
     virtual bool releasePreview(QWidget *editor, QString *error) = 0;

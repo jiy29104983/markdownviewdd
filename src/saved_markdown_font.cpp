@@ -11,16 +11,16 @@
 #include <QTemporaryFile>
 #include <QUuid>
 
-#include <memory>
-
 namespace {
+// The official Windows 3.8.3 and 3.9.0 binaries share this skinid order.
+// Their public source tags still contain an older 18-theme table. Evidence
+// from both release binaries is pinned in tests/fixtures/host-theme-maps/.
 const QStringList kThemes = {
     QStringLiteral("Default"), QStringLiteral("Bespin"), QStringLiteral("Black board"),
     QStringLiteral("Blue light"), QStringLiteral("Choco"), QStringLiteral("DansLeRuSH-Dark"),
-    QStringLiteral("Deep Black"), QStringLiteral("lavender"), QStringLiteral("HotFudgeSundae"),
-    QStringLiteral("misty rose"), QStringLiteral("Mono Industrial"), QStringLiteral("Monokai"),
-    QStringLiteral("Obsidian"), QStringLiteral("Plastic Code Wrap"), QStringLiteral("Ruby Blue"),
-    QStringLiteral("Twilight"), QStringLiteral("Vibrant Ink"), QStringLiteral("yellow rice")
+    QStringLiteral("Deep Black"), QStringLiteral("HotFudgeSundae"), QStringLiteral("Monokai"),
+    QStringLiteral("One Dark"), QStringLiteral("Twilight"), QStringLiteral("yellow rice"),
+    QStringLiteral("bean green")
 };
 
 QString builtinFamily()
@@ -51,38 +51,21 @@ QString userConfigRoot()
     return directory.absolutePath();
 }
 
-struct Snapshot
+bool copySnapshot(const QString &path, const QString &directory, QTemporaryFile &file)
 {
-    explicit Snapshot(const QString &directory)
-        : file(QDir(directory.isEmpty() ? QDir::tempPath() : directory)
-                   .filePath(QStringLiteral("markdownview-font-XXXXXX.ini")))
-    {
+    file.setFileTemplate(QDir(directory.isEmpty() ? QDir::tempPath() : directory)
+                             .filePath(QStringLiteral("markdownview-font-XXXXXX.ini")));
+    QFile source(path);
+    if (!source.open(QIODevice::ReadOnly) || !file.open()) {
+        return false;
     }
-
-    bool load(const QString &path, bool utf8 = false)
-    {
-        QFile source(path);
-        if (!source.open(QIODevice::ReadOnly) || !file.open()) {
-            return false;
-        }
-        const QByteArray bytes = source.readAll();
-        if (source.error() != QFile::NoError || file.write(bytes) != bytes.size() ||
-            !file.flush()) {
-            return false;
-        }
-        file.close();
-        settings.reset(new QSettings(file.fileName(), QSettings::IniFormat));
-        settings->setFallbacksEnabled(false);
-        if (utf8) {
-            settings->setIniCodec("UTF-8");
-        }
-        return true;
+    const QByteArray bytes = source.readAll();
+    if (source.error() != QFile::NoError || file.write(bytes) != bytes.size() || !file.flush()) {
+        return false;
     }
-
-    // Reverse destruction order closes the parser before removing its private file.
-    QTemporaryFile file;
-    std::unique_ptr<QSettings> settings;
-};
+    file.close();
+    return true;
+}
 
 bool decodeFont(const QVariant &value, QString *family, qreal *pointSize)
 {
@@ -121,12 +104,10 @@ SavedMarkdownFont defaultMarkdownFont()
 QString markdownCodeFontFamily(const QString &bodyFamily)
 {
     const QFontDatabase database;
-    if (familyAvailable(bodyFamily) && database.isFixedPitch(bodyFamily)) {
-        return bodyFamily;
-    }
-    for (const QString &family : {QStringLiteral("Consolas"), builtinFamily(),
+    const QStringList families = database.families();
+    for (const QString &family : {bodyFamily, QStringLiteral("Consolas"), builtinFamily(),
                                   QStringLiteral("DejaVu Sans Mono")}) {
-        if (familyAvailable(family) && database.isFixedPitch(family)) {
+        if (families.contains(family, Qt::CaseInsensitive) && database.isFixedPitch(family)) {
             return family;
         }
     }
@@ -143,51 +124,49 @@ SavedMarkdownFont readSavedMarkdownFont(const SavedFontPaths &paths)
     };
     const QDir root(paths.userConfigRoot.isEmpty() ? userConfigRoot() : paths.userConfigRoot);
     const QString generalPath = root.filePath(QStringLiteral("notepad/nddsets.ini"));
-    Snapshot general(paths.snapshotDirectory);
     int themeId = 0;
     if (QFileInfo::exists(generalPath)) {
-        if (!general.load(generalPath, true)) {
+        QTemporaryFile snapshot;
+        if (!copySnapshot(generalPath, paths.snapshotDirectory, snapshot)) {
             return fail(QStringLiteral("main-config-read-failed"));
         }
+        QSettings general(snapshot.fileName(), QSettings::IniFormat);
+        general.setFallbacksEnabled(false);
+        general.setIniCodec("UTF-8");
         bool valid = false;
-        themeId = general.settings->value(QStringLiteral("skinid"), 0).toString().toInt(&valid);
+        themeId = general.value(QStringLiteral("skinid"), 0).toString().toInt(&valid);
         if (!valid || themeId < 0 || themeId >= kThemes.size() ||
-            general.settings->status() != QSettings::NoError) {
+            general.status() != QSettings::NoError) {
             return fail(QStringLiteral("invalid-saved-theme"));
         }
     }
 
     const QString theme = kThemes.at(themeId);
-    const QString userPath = root.filePath(
+    QString sourcePath = root.filePath(
         QStringLiteral("notepad/userstyle/%1/markdown.ini").arg(theme));
-    const QDir application(paths.applicationDirectory.isEmpty()
-        ? QCoreApplication::applicationDirPath() : paths.applicationDirectory);
-    const QString templatePath = application.filePath(
-        QStringLiteral("themes/%1/markdown.ini").arg(theme));
-    QString sourcePath;
-    if (QFileInfo::exists(userPath)) {
-        sourcePath = userPath;
-    } else if (QFileInfo::exists(templatePath)) {
-        sourcePath = templatePath;
-    } else {
-        return font;
+    if (!QFileInfo::exists(sourcePath)) {
+        const QDir application(paths.applicationDirectory.isEmpty()
+            ? QCoreApplication::applicationDirPath() : paths.applicationDirectory);
+        sourcePath = application.filePath(QStringLiteral("themes/%1/markdown.ini").arg(theme));
+        if (!QFileInfo::exists(sourcePath)) {
+            return font;
+        }
     }
 
-    Snapshot selected(paths.snapshotDirectory);
-    if (!selected.load(sourcePath)) {
+    QTemporaryFile snapshot;
+    if (!copySnapshot(sourcePath, paths.snapshotDirectory, snapshot)) {
         return fail(QStringLiteral("markdown-config-read-failed"));
     }
-    QSettings &settings = *selected.settings;
+    QSettings settings(snapshot.fileName(), QSettings::IniFormat);
+    settings.setFallbacksEnabled(false);
     QString key = QStringLiteral("Scintilla/Markdown/style0/font");
     if (!settings.contains(key)) {
-        // Default initializes style0 before loading defaultfont. Other themes
-        // load defaultfont first. Do not merge missing fields from a template.
-        key = themeId == 0 ? QString()
-            : QStringLiteral("Scintilla/Markdown/defaultfont");
-    }
-    if (key.isEmpty() || !settings.contains(key)) {
-        return settings.status() == QSettings::NoError ? font
-            : fail(QStringLiteral("invalid-markdown-ini"));
+        // Only non-Default themes load defaultfont before initializing style0.
+        key = QStringLiteral("Scintilla/Markdown/defaultfont");
+        if (themeId == 0 || !settings.contains(key)) {
+            return settings.status() == QSettings::NoError ? font
+                : fail(QStringLiteral("invalid-markdown-ini"));
+        }
     }
     QString family;
     qreal points = 0.0;

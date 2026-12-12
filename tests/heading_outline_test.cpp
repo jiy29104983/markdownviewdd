@@ -3,6 +3,7 @@
 #include "host_adapter.h"
 #include "markdown_preview_dock.h"
 #include "preview_controller.h"
+#include "reading_settings.h"
 
 #include <QAction>
 #include <QApplication>
@@ -84,13 +85,12 @@ public:
         }
         return {item.window, item.preview, QString(), 0, created};
     }
-    bool refreshPreview(QWidget *editor, qint64 *, QString *) override
+    bool refreshPreview(QWidget *editor, PreviewResult &) override
     {
         cache[editor].preview->setMarkdown(qobject_cast<QTextEdit *>(editor)->toPlainText());
         ++renders;
         return true;
     }
-    bool disconnectImmediateRefresh(QWidget *, bool) override { return true; }
     bool previewIsCurrent(QWidget *editor) const override { return cache.value(editor).current; }
     void setPreviewCurrent(QWidget *editor, bool current) override { cache[editor].current = current; }
     bool releasePreview(QWidget *editor, QString *) override
@@ -182,6 +182,7 @@ private slots:
     void twoSidedNavigationSurvivesLayoutAndPolling();
     void staleSnapshotOnlyNavigatesPreview();
     void layoutAndWindowIsolation();
+    void closeFlushesPendingOutlineWidth();
     void snapshotsInvalidateAndRestoreExpansion();
     void missingCapabilityAndReentrantNavigation();
     void sourceReadReentrancy();
@@ -430,6 +431,23 @@ void HeadingOutlineTest::layoutAndWindowIsolation()
     QCOMPARE(first.adapter.reads, 1);
 }
 
+void HeadingOutlineTest::closeFlushesPendingOutlineWidth()
+{
+    int expectedWidth = 0;
+    {
+        MarkdownPreviewDock dock;
+        dock.resize(900, 600);
+        dock.show();
+        QCoreApplication::processEvents();
+        auto *splitter = dock.findChild<QSplitter *>();
+        splitter->setSizes({250, 640});
+        expectedWidth = dock.findChild<HeadingOutline *>()->width();
+        QVERIFY(expectedWidth != ReadingSettings::outlineWidth());
+        emit splitter->splitterMoved(expectedWidth, 1);
+    }
+    QCOMPARE(ReadingSettings::outlineWidth(), expectedWidth);
+}
+
 void HeadingOutlineTest::snapshotsInvalidateAndRestoreExpansion()
 {
     Fixture f(sample());
@@ -609,6 +627,16 @@ void HeadingOutlineTest::mappingEdgeCases_data()
     QTest::newRow("multiline-setext") << QStringLiteral("多行\n标题\n===\n\n# 尾部\n") << QVector<int>{0, 4};
     QTest::newRow("safe-single-line-html") << QStringLiteral(
         "<!-- note -->\n\n<hr />\n\n<img src=\"a.png\" width=\"10\" />\n\n<a id=\"top\"></a>\n\n<kbd>Ctrl</kbd>\n\n# SafeHeading\n") << QVector<int>{10};
+    QTest::newRow("same-name-after-html-block") << QStringLiteral(
+        "<hr />\n# A\n\n- item\n\t# A\n") << QVector<int>{4};
+    QTest::newRow("same-name-after-list-code") << QStringLiteral(
+        "-     # A\n\n- item\n\t# A\n") << QVector<int>{3};
+    QTest::newRow("single-dash-setext-in-list") << QStringLiteral(
+        "- item\n  -\n\n  # B\n") << QVector<int>{0, 3};
+    QTest::newRow("list-fence-with-tab-continuation") << QStringLiteral(
+        "- item\n\t```md\n\t# A\n\t```\n\t# A\n") << QVector<int>{4};
+    QTest::newRow("html-and-list-fences-before-heading") << QStringLiteral(
+        "<div>\n# A\n</div>\n\n- - ```md\n    # A\n    ```\n\n# A\n") << QVector<int>{8};
 }
 
 void HeadingOutlineTest::mappingEdgeCases()

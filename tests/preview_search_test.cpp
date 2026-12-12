@@ -8,6 +8,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
+#include <QContextMenuEvent>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QInputMethodEvent>
@@ -65,13 +66,12 @@ public:
         }
         return {item.window, item.preview, QString(), 0, created};
     }
-    bool refreshPreview(QWidget *editor, qint64 *, QString *) override
+    bool refreshPreview(QWidget *editor, PreviewResult &) override
     {
         cache[editor].preview->setMarkdown(qobject_cast<QTextEdit *>(editor)->toPlainText());
         ++renders;
         return !failRefresh;
     }
-    bool disconnectImmediateRefresh(QWidget *, bool) override { return true; }
     bool previewIsCurrent(QWidget *editor) const override { return cache.value(editor).current; }
     void setPreviewCurrent(QWidget *editor, bool current) override { cache[editor].current = current; }
     bool releasePreview(QWidget *editor, QString *) override
@@ -171,6 +171,7 @@ private slots:
     void wrapsAndDoesNotMoveSelection();
     void typingKeepsReadingPosition();
     void emptyAndMultilinePaste();
+    void destroyWindowWithQueryMenuOpen();
     void keyboardScopesAndIme();
     void snapshotRefreshPreservesContext();
     void removedTargetFallsBack();
@@ -303,6 +304,23 @@ void PreviewSearchTest::emptyAndMultilinePaste()
     setQuery(s, QStringLiteral("\nneedle"));
     QCOMPARE(query(s)->text(), QString());
     QVERIFY(feedback(s).contains(QStringLiteral("第一行")));
+}
+
+void PreviewSearchTest::destroyWindowWithQueryMenuOpen()
+{
+    auto fixture = std::make_unique<Fixture>();
+    auto *edit = query(search(*fixture));
+    // Unblock a regressed QMenu::exec() so the assertion fails without hanging.
+    QTimer::singleShot(0, edit, [edit]() {
+        if (auto *menu = edit->findChild<QMenu *>()) menu->close();
+    });
+    const QPoint pos = edit->rect().center();
+    QContextMenuEvent event(QContextMenuEvent::Mouse, pos, edit->mapToGlobal(pos));
+    QApplication::sendEvent(edit, &event);
+    QPointer<QMenu> menu = edit->findChild<QMenu *>();
+    QVERIFY(menu && menu->isVisible());
+    fixture.reset();
+    QVERIFY(menu.isNull());
 }
 
 void PreviewSearchTest::keyboardScopesAndIme()

@@ -46,12 +46,13 @@ ctest --test-dir build -C Release -L multi-window --output-on-failure
 
 | 测试 | 主要覆盖 | 不证明的事项 |
 | --- | --- | --- |
-| `markdownview_lifecycle_tests` | Dock／预览销毁顺序、链接与锚点、相对图片导出、主题格式和位置、用户滚动取消旧恢复目标 | notepad-- 真实控件销毁顺序、系统 URL 打开器、真实主题视觉 |
+| `markdownview_host_adapter_tests` | Qt 无障碍读取、手动刷新与编辑器自身连接、预览延迟删除后重建、右键命令匹配 | 完整 Windows 宿主和真实 QScintilla |
+| `markdownview_lifecycle_tests` | Dock／预览销毁顺序、链接与锚点、图片嵌入范围、重复读取与容量限制、日志脱敏、滚动条临界宽度、主题格式和位置、用户滚动取消旧恢复目标 | notepad-- 真实控件销毁顺序、系统 URL 打开器、真实主题视觉 |
 | `markdownview_document_identity_tests` | 快速切换、防抖、后台内容／路径变化后的缓存失效、隐藏 Dock 导出、原子保存、滚动信号传递与位置恢复、慢文档策略跨标签保存 | 真实宿主 ABI、真实磁盘对话框、设备性能结论 |
 | `markdownview_multi_window_tests` | 每窗口控制器、重复初始化、窗口关闭和右键菜单隔离 | notepad-- 多进程或非基线窗口结构 |
-| `markdownview_font_tests` | 宿主配置样本、18 个主题、只读与待写缓存、重开时应用配置、默认字体、原生滚轮对照、比例格式、旧快照、缓存和多窗口 | 真实 Windows 路径、宿主保存操作、DPI 视觉和滚轮手感 |
+| `markdownview_font_tests` | 宿主配置样本、两份 Windows 便携版的 13 个主题及未知编号、只读与待写缓存、重开时应用配置、默认字体、原生滚轮对照、比例格式、旧快照、缓存和多窗口 | 真实 Windows 路径、宿主保存操作、DPI 视觉和滚轮手感 |
 | `markdownview_outline_tests` | 标题提取、源行映射、树层级、当前章节和主动导航 | 真实宿主折叠、可访问性接口及键鼠时序 |
-| `markdownview_search_tests` | 快照搜索、大小写、分批计数、导航、高亮与窗口隔离 | 真实输入法、设备性能及 Windows 交互体验 |
+| `markdownview_search_tests` | 搜索菜单打开时销毁窗口、快照搜索、大小写、分批计数、导航、高亮与窗口隔离 | 真实输入法、设备性能及 Windows 交互体验 |
 | `markdownview_code_tests` | 代码块索引、完整复制、语言标识、换行设置和导出隔离 | 真实系统剪贴板、DPI 和键盘体验 |
 | `markdownview_diagnostics_tests` | 日志初始化幂等、窗口标识、容量轮转、不可写目录和路径脱敏 | Windows 多进程日志与长期使用情况 |
 | `release_publish_test.sh` | Release 不存在、相同附件、缺失附件、内容冲突和查询错误 | GitHub 在线权限、网络、并发和生产 Release |
@@ -81,7 +82,7 @@ ctest --test-dir build -C Release -L multi-window --output-on-failure
 5. 关闭同步滚动后刷新保持阅读位置；重新开启后由编辑器位置主导。
 6. 点击锚点、HTTPS、`file:` 和相对链接，拖选、复制和滚轮操作不误触链接。
 7. 明暗主题下检查标题、引用、代码、表格和链接，并记录切换前后截图。
-8. 隐藏 Dock 后导出最新 HTML，检查相对图片已嵌入，取消与失败保存不破坏既有文件。
+8. 隐藏 Dock 后导出最新 HTML，分别选择文档目录、全部本地图片和仅链接。核对目录外图片、超限图片和重复引用，检查取消与失败保存不破坏既有文件。
 9. 使用超过 1 MiB 及图片／表格密集文档记录首次打开、连续输入、停顿和手工刷新耗时。
 10. 在 B 标签活动时使用“替换所有已打开文档”修改已预览的 A，返回 A 并导出，确认内容最新。
 11. 关闭同步滚动，刷新后主动滚到其他位置，再调整 Dock 大小，确认不会回到旧的恢复位置。
@@ -129,8 +130,8 @@ build/refresh-benchmark/refresh_benchmark 100k -platform offscreen
 
 此采样不代表真实宿主性能。首次渲染在已启动的同一进程中创建新控件，不能称为进程冷启动；
 后续异步布局、真实输入到停顿刷新的延迟、实际图片 IO／布局与 Windows 峰值内存仍需真机测量。
-1 MiB／5 MiB 样本按磁盘文件大小生成，未保存样本为 100 KiB 加 20 次递增输入；不宣称已实现
-未保存缓冲区规模保护。P95 或峰值 RSS 变化超过 10% 时复测并记录原因。
+1 MiB／5 MiB 样本按磁盘文件大小生成，未保存样本为 100 KiB 加 20 次递增输入。
+文档身份测试另行覆盖 999,999 与 1,000,000 个 Unicode 码点、代理对、手动复核和输入停顿后恢复。P95 或峰值 RSS 变化超过 10% 时复测并记录原因。
 
 ## REQ-002 字体跟随回归
 
@@ -141,6 +142,7 @@ build/refresh-benchmark/refresh_benchmark 100k -platform offscreen
 `tests/fixtures/saved-host-font/` 保留 8 份原始探针对照样本及宿主读回结果、字节哈希。
 它们提供独立于插件实现的预期数据；正式回归不依赖 QScintilla、宿主源码或 build 目录。
 新增异常场景按 2026-09-12 需求采用平台默认与 12 pt，不能照搬旧探针的异常回退行为。
+`tests/fixtures/host-theme-maps/` 保留 3.8.3 和 3.9.0 Windows 便携版主题样本及对应散列。
 自动化覆盖主题映射、缺失／非法键、QStringList 中文／逗号／转义、用户文件整体优先、
 Default 初始化差异、字体不可用、全局保存后的最终值、源文件清单／哈希与待写 QSettings
 不被冲刷，以及所有成功／失败路径的临时副本清理。
