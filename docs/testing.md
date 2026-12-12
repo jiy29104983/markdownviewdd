@@ -461,12 +461,14 @@ LF／CRLF／CR。另覆盖键盘、上下文菜单、剪贴板失败与重入、
 
 ### 2026-12-12 验证记录
 
+[首次 Windows 构建](https://github.com/jiy29104983/markdownviewdd/actions/runs/48938711490)在显示超大文档确认框时触发 Qt 5.15.2 离屏平台的 `QMessageBox::showEvent` 访问冲突。提交 `d9e7200` 改用 `QDialog` 和 `QDialogButtonBox`，保留原用例，并验证按回车默认取消。
+
 | 验证层次 | 状态 | 范围 |
 | --- | --- | --- |
 | 静态检查 | passed | [宿主接口和发行包主题表](host-compatibility.md)、三处版本号、Markdown 本地链接、`git diff --check` |
 | Linux Release 构建与自动化 | passed | Qt 5.15.18、GCC 15.2，CMake 与 qmake 构建通过。12 组共 416 个有效用例，已排除初始化和清理。发布脚本隔离测试通过 |
 | Linux Debug 检查 | passed | 最终 ASan 和 UBSan 回归 12 组 416 例通过。早期并行构建期间 5 MiB 查找测试有一次超时，保留原超时值后复跑通过。未启用泄漏检查 |
 | QScintilla 控件与导出 | passed | 42 项控件检查与 13 个导航场景通过。离屏窗口使用真实 QScintilla 标准菜单和模拟的宿主命令，验证两种入口互不触发。磁盘占位文件为 11 MiB，确认后从短缓冲区导出未保存的内容，未测量 11 MiB 全文排版耗时 |
-| Windows x64 DLL 构建 | not run | 本地环境为 Linux，尚未使用 Qt 5.15.2 与 MSVC v142 构建本版 |
-| Windows 分发包与架构检查 | not run | 尚无本版 Windows 候选包 |
+| Windows x64 DLL 构建与回归 | passed | [d9e7200 的 Windows 构建](https://github.com/jiy29104983/markdownviewdd/actions/runs/48939152555)使用 Qt 5.15.2 和 MSVC v142。12 组共 416 个有效用例全部通过，含确认框与实际 HTML 保存流程。发布脚本隔离测试通过 |
+| Windows 分发包与架构检查 | passed | 核对 d9e7200 的 Artifact 摘要、内层 ZIP 的 SHA256、三项包内容、PE32+ x64、两个插件入口及宿主随附 Qt 库全部 1,561 个所需符号 |
 | 真实 Windows notepad-- 手测 | not verified | v0.3.1 在 3.9.3 的版本识别、字体、菜单共存、确认与导出流程仍待实机验证 |
