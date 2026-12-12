@@ -471,4 +471,4 @@ LF／CRLF／CR。另覆盖键盘、上下文菜单、剪贴板失败与重入、
 | QScintilla 控件与导出 | passed | 42 项控件检查与 13 个导航场景通过。离屏窗口使用真实 QScintilla 标准菜单和模拟的宿主命令，验证两种入口互不触发。磁盘占位文件为 11 MiB，确认后从短缓冲区导出未保存的内容，未测量 11 MiB 全文排版耗时 |
 | Windows x64 DLL 构建与回归 | passed | [d9e7200 的 Windows 构建](https://github.com/jiy29104983/markdownviewdd/actions/runs/48939152555)使用 Qt 5.15.2 和 MSVC v142。12 组共 416 个有效用例全部通过，含确认框与实际 HTML 保存流程。发布脚本隔离测试通过 |
 | Windows 分发包与架构检查 | passed | 核对 d9e7200 的 Artifact 摘要、内层 ZIP 的 SHA256、三项包内容、PE32+ x64、两个插件入口及宿主随附 Qt 库全部 1,561 个所需符号 |
-| 真实 Windows notepad-- 手测 | not verified | v0.3.1 在 3.9.3 的版本识别、字体、菜单共存、确认与导出流程仍待实机验证 |
+| 真实 Windows notepad-- 手测 | passed | 维护者确认 v0.3.1 已在 Windows 版 notepad-- 3.9.3 中手测通过 |

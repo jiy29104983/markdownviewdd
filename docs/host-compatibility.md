@@ -2,7 +2,7 @@
 
 ## 版本范围
 
-插件 v0.3.1 适配 notepad-- 3.9.3 的主题、右键菜单和大文件预览行为，保留 3.8.3 作为回归基线。**在 Windows 版 notepad-- 3.9.3 中加载插件和同时使用两种预览仍待实机验证。**
+插件 v0.3.1 适配 notepad-- 3.9.3 的主题、右键菜单和大文件预览行为，保留 3.8.3 作为回归基线。**维护者已在 Windows 版 notepad-- 3.9.3 中手测通过。**
 
 | notepad-- 版本 | 核对范围 |
 | --- | --- |
@@ -53,7 +53,7 @@ v0.3.1 用宿主主程序的文件版本选择主题表，不根据升级后残�
 | [3.9.3 便携版](https://github.com/cxasm/notepad--/releases/tag/notepad-v3.9.3)与[插件 v0.3.0 正式包](https://github.com/jiy29104983/markdownviewdd/releases/tag/v0.3.0) | passed | 两份 ZIP 的 SHA256 已核对。宿主随附的 Qt 5.15.2 x64 提供该版插件引用的全部 1,528 个 Qt 符号 |
 | 3.9.3 便携版与[插件 v0.3.1 候选包 d9e7200](https://github.com/jiy29104983/markdownviewdd/actions/runs/48939152555) | passed | 已核对主程序文件版本 3.9.3.0、插件 x64 架构、两个入口和 Windows 版本查询接口。Qt5Widgets、Qt5Gui 和 Qt5Core 分别提供所需的 773、328 和 460 个符号 |
 | Qt 控件与源码导航 | passed | Linux Qt 5.15.18 下使用相同 QScintilla 源码对应的控件，通过 42 项适配器检查和 13 个导航场景 |
-| 插件 v0.3.1 在 Windows 版 notepad-- 3.9.3 的实际加载与交互 | not verified | 需核对中英文菜单、两种预览的独立开关、窗口恢复、主题字号和大文件提示 |
+| 插件 v0.3.1 在 Windows 版 notepad-- 3.9.3 的宿主手测 | passed | 维护者确认本版已在真实宿主中手测通过 |
 
 符号检查覆盖表中指定的两份 DLL。v0.3.1 的构建与测试情况见[测试指南](testing.md#v031-宿主兼容性回归)。
 
