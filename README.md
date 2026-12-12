@@ -2,30 +2,23 @@
 
 **在 notepad-- 中，一边写 Markdown，一边看预览。**
 
-markdownview-- 是 [notepad--](https://gitee.com/cxasm/notepad--) 的 Markdown 侧栏预览插件。它将编辑器原生的 Markdown 预览融入同一个窗口，提供标题大纲、同步滚动、预览内搜索、代码块复制和 HTML 导出，让写作与阅读连在一起。
+在 [notepad--](https://gitee.com/cxasm/notepad--) 中打开 Markdown 文件，按 **`Ctrl+Shift+M`** 就可以在侧栏查看排版效果。点击大纲跳转到章节，选中预览文字按 `Ctrl+F` 查找，写完后可以导出带图片的 HTML。
 
-适用于 **notepad-- v3.8.3 · Windows x64**，采用 **GPL-3.0-or-later** 许可。
+[下载 Windows x64 插件](https://github.com/jiy29104983/markdownviewdd/releases/latest) · [v0.2.12 版本说明](docs/releases/v0.2.12.md) · [使用指南](docs/usage.md) · [问题反馈](https://github.com/jiy29104983/markdownviewdd/issues)
 
-[下载插件](https://github.com/jiy29104983/markdownviewdd/releases) · [v0.2.11 版本说明](docs/releases/v0.2.11.md) · [使用指南](docs/usage.md) · [问题反馈](https://github.com/jiy29104983/markdownviewdd/issues)
+[![左侧编辑一篇介绍阅读时长计算的 Markdown，右侧显示标题大纲、Python 代码复制按钮和表格](docs/images/markdown-preview.png)](docs/images/markdown-preview.png)
 
-[![notepad-- 中的 Markdown 编辑区、侧栏预览与标题大纲](docs/images/markdown-preview.png)](docs/images/markdown-preview.png)
-
-*实际界面：左侧编辑 Markdown，右侧查看正文、图片、代码块和标题大纲。点击截图可查看原图。*
+*图为 v0.2.12 插件在 Qt 与 QScintilla 测试窗口中的实际界面。点击查看原图。Windows 下的字体和控件外观取决于宿主主题。*
 
 ## 功能亮点
 
-- **边写边看**：自动跟随当前 Markdown 标签页，在输入停顿后更新；也可切换手动刷新，专注阅读。
-- **灵活布局**：预览可停靠在编辑器左侧或右侧，也可作为浮动窗口使用。
-- **大纲导航**：展示 H1～H6 标题层级；预览已更新且标题可定位时，点击大纲可让源码与预览一起跳转。
-- **同步滚动**：按阅读进度联动编辑区与预览区，也可关闭同步，独立浏览两侧内容。
-- **预览内搜索**：支持区分大小写、命中计数、高亮及前后跳转。
-- **代码块工具**：显示语言标识，一键复制完整代码，支持切换长行自动换行。
-- **舒适阅读**：跟随编辑器明暗配色和已保存的 Markdown 正文字体，支持临时缩放。
-- **HTML 导出**：导出当前文档的最新预览，将可读取的本地图片嵌入单个 HTML 文件，方便分享。
+- **边写边看**。输入停顿后自动更新，切换到手动模式可以继续阅读上一次预览。侧栏支持左右停靠和浮动。
+- **阅读长文**。按关键词筛选大纲，展开或折叠章节。阅读时可同步滚动两侧内容，也可以独立浏览。
+- **查找与复制**。预览内查找会高亮匹配项并显示计数。代码块右上角可一键复制，自动换行不改变复制内容。
+- **调整排版**。跟随宿主明暗配色和已保存的 Markdown 字体，也可以选用无衬线字体、舒适行距、标题缩进和阅读限宽。
+- **导出 HTML**。默认嵌入文档目录和子目录中的图片。若文档引用了其他目录的图片，在保存窗口的“文件类型”中选择“嵌入全部本地图片”。
 
-![功能示意：编写 Markdown，在 notepad-- 侧栏中预览和导航，再导出 HTML](docs/images/markdown-workflow.svg)
-
-支持的文件扩展名：`.md`、`.markdown`、`.mdown`、`.mkd`、`.mkdn`、`.mdwn`。
+支持 `.md`、`.markdown`、`.mdown`、`.mkd`、`.mkdn` 和 `.mdwn` 文件。
 
 ## 安装与开始使用
 
@@ -54,13 +47,15 @@ Notepad--/
     └── markdownviewdd.dll
 ```
 
-发布包同时提供 SHA256 校验文件，校验方法见[版本说明](docs/releases/v0.2.11.md)。图片与完整文档可在[项目主页](https://github.com/jiy29104983/markdownviewdd#readme)在线查看。
+发布包同时提供 SHA256 校验文件，校验方法见[版本说明](docs/releases/v0.2.12.md)。图片与完整文档可在[项目主页](https://github.com/jiy29104983/markdownviewdd#readme)在线查看。
 
 ## 常用操作
 
-插件菜单集中提供刷新、大纲、查找、同步滚动、缩放重置和导出入口；常用功能也可直接在预览工具栏操作。
+从 **插件 → Markdown 预览** 打开主菜单。侧栏右上角的**设置**按钮可以调整阅读排版、切换大纲位置和导出 HTML。
 
-[![Markdown 预览插件菜单，包含刷新模式、大纲、查找、同步滚动和 HTML 导出](docs/images/markdown-preview-menu.png)](docs/images/markdown-preview-menu.png)
+| 插件菜单 | 侧栏设置 |
+| :---: | :---: |
+| [![插件菜单中的刷新模式、查找、同步滚动和导出命令](docs/images/markdown-preview-menu.png)](docs/images/markdown-preview-menu.png) | [![侧栏设置中的大纲位置和五项阅读选项](docs/images/markdown-preview-settings.png)](docs/images/markdown-preview-settings.png) |
 
 | 操作 | 使用方式 |
 | --- | --- |
@@ -69,12 +64,21 @@ Notepad--/
 | 刷新内容 | 工具栏刷新按钮，或插件菜单中的“立即刷新” |
 | 切换自动／手动刷新 | 工具栏的刷新模式菜单，或插件菜单中的“刷新模式” |
 | 定位章节 | 点击大纲标题，或用方向键选择后按 `Enter` |
-| 查找预览内容 | 在预览内按 `Ctrl+F`；`Enter`／`Shift+Enter` 跳转，`Esc` 关闭搜索 |
+| 查找预览内容 | 在预览内按 `Ctrl+F`，用 `F3`／`Shift+F3` 前后跳转，`Esc` 关闭 |
 | 复制代码块 | 点击代码块右上角的复制按钮，或在代码内使用右键菜单 |
-| 调整预览字号 | 在预览内按住 `Ctrl` 并滚动鼠标；“重置预览缩放”恢复基准字号 |
+| 调整预览字号 | `Ctrl` + 滚轮或 `Ctrl++`／`Ctrl+-` 缩放，点击底栏百分比或按 `Ctrl+0` 重置 |
 | 导出 HTML | 插件菜单中的“导出 HTML” |
 
-默认使用自动刷新。手动模式下，修改源码后点击“立即刷新”即可更新预览；状态栏会提示当前内容是否需要刷新。布局、字体、图片与导出的详细说明见[使用指南](docs/usage.md)。
+<details>
+<summary>查看预览内查找示例</summary>
+
+选中“阅读时长”后按 `Ctrl+F`，搜索栏会自动带入选中的文字。图中共找到 3 处，当前停在第 1 处。查找高亮不会写入导出的 HTML。
+
+[![查找栏显示 1/3，标题和表格内的“阅读时长”均有高亮](docs/images/markdown-preview-search.png)](docs/images/markdown-preview-search.png)
+
+</details>
+
+刷新模式、同步滚动、停靠位置、大纲布局和排版偏好会跨重启保留。临时缩放在重启后恢复为 100%。更多操作见[使用指南](docs/usage.md)。
 
 ## 兼容性与限制
 
@@ -83,7 +87,7 @@ Notepad--/
 - 连续滚动同步按两侧滚动位置的比例估算；复杂标题可能只支持在预览内定位。
 - 大文件或渲染较慢时，插件会暂停后续自动刷新，可通过“立即刷新”更新内容。
 - 尚未刷新的预览仍可阅读、查找和复制；同步滚动会等待刷新成功后恢复。
-- HTML 导出会嵌入可读取的本地图片；远程图片保留原地址，普通链接指向的本地文件不会自动打包。
+- HTML 导出默认嵌入文档目录及子目录下的图片。单图上限 8 MiB，累计上限 32 MiB。可在保存时选择全部本地图片或只保留链接。
 
 ## 从源码构建
 

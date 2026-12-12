@@ -42,7 +42,7 @@ HEADERS += \
 
 RESOURCES += resources/markdownview.qrc
 
-DEFINES += NDD_MARKDOWN_VIEW_VERSION=\\\"0.2.11\\\"
+DEFINES += NDD_MARKDOWN_VIEW_VERSION=\\\"0.2.12\\\"
 
 win32 {
     DEFINES += UNICODE _UNICODE
