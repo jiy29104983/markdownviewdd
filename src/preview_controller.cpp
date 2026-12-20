@@ -942,7 +942,7 @@ void PreviewController::showAbout()
            "预览内搜索 · 代码块复制 · HTML 导出</p>"
            "<p><a href=\"https://github.com/jiy29104983/markdownviewdd\">项目主页</a>"
            " · <a href=\"https://github.com/jiy29104983/markdownviewdd/issues\">问题反馈</a><br>"
-           "开源许可：GPL-3.0-or-later</p>")
+           "采用 MITNC-1.0 许可证</p>")
             .arg(QStringLiteral(NDD_MARKDOWN_VIEW_VERSION)));
 }
 

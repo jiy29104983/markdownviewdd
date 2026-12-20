@@ -168,4 +168,11 @@ Notepad--/
 
 ## 许可证
 
-本项目采用 [GNU GPL v3.0 or later](LICENSE) 许可。感谢 [notepad--](https://gitee.com/cxasm/notepad--) 提供编辑器与原生 Markdown 渲染能力。
+本项目的原创内容采用 [MIT + NO CLAUDE License（MITNC-1.0）](LICENSE)。
+这份源码可用许可证允许商业使用，但不向 Anthropic 及第 2 条列出的其他对象授权，因此不符合 OSI 的开源定义。
+
+分发副本时须保留版权声明、许可声明和第 2 条。再许可和衍生作品也须遵守第 2 条。
+
+此前发布的版本仍适用各自随附的许可证。notepad--、Qt 及其他第三方内容的许可条款不变。
+
+感谢 [notepad--](https://gitee.com/cxasm/notepad--) 提供编辑器与原生 Markdown 渲染能力。
